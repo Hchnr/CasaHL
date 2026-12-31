@@ -1,5 +1,5 @@
 """Route a public instruction once per episode, without task IDs or seed access."""
-from . import button, cabinet, closing, drawer, faucet, fridge, kettle, plating, rack, stove
+from . import button, cabinet, closing, drawer, faucet, fridge, kettle, mixer, plating, rack, stove
 from .agent import CodePolicy
 
 
@@ -30,6 +30,7 @@ class KitchenPolicy:
             self.command = command
             for supports, factory in ((closing.supports, closing.ClosingPolicy),
                                       (kettle.supports, kettle.KettlePolicy),
+                                      (mixer.supports, mixer.MixerPolicy),
                                       (stove.supports, stove.StovePolicy),
                                       (faucet.supports, faucet.FaucetPolicy),
                                       (plating.supports, plating.PlatingPolicy),
