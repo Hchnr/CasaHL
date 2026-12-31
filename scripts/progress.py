@@ -51,7 +51,9 @@ def measurements(trace, summary=None):
         if any(record[k] != row[k] for k in ('step', 'success', 'stage', 'elapsed')):
             raise ValueError(f'development summary disagrees with {trace}')
         success, seconds = row['success'], row['elapsed']
-        identity = tuple(record.get(k) for k in ('policy_sha256', 'split', 'max_steps'))
+        identity = tuple(record.get(k) for k in ('policy_sha256', 'split', 'max_steps',
+                                                 'task', 'observation_mode', 'full_horizon',
+                                                 'protocol', 'protocol_sha256'))
     else:
         success, seconds = summary['success'], summary['elapsed_seconds']
         identity = (summary['policy_sha256'],)

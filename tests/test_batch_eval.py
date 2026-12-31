@@ -32,7 +32,7 @@ class ScoringTests(unittest.TestCase):
                 trace=directory/'trace.jsonl'; trace.write_text('original trace\n')
                 source_dir=Path(batch_eval.__file__).parent
                 identity={'case_id':case['case_id'],
-                          'policy_sha256':batch_eval.fingerprint([source_dir/x for x in ('agent.py','controller.py','geometry.py','perception.py','policy.py')]),
+                          'policy_sha256':batch_eval.policy_fingerprint(),
                           'runner_sha256':batch_eval.fingerprint([source_dir/x for x in ('batch_eval.py','target50.py')]),
                           'manifest_sha256':hashlib.sha256(cases.read_bytes()).hexdigest(),
                           'case_sha256':hashlib.sha256(json.dumps(case,sort_keys=True,ensure_ascii=False).encode()).hexdigest(),

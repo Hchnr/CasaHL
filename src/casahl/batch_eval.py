@@ -25,6 +25,12 @@ def fingerprint(paths):
     return digest.hexdigest()
 
 
+def policy_fingerprint():
+    source = Path(__file__).parent
+    return fingerprint(source / name for name in (
+        'agent.py', 'controller.py', 'geometry.py', 'perception.py', 'policy.py', 'depth.py'))
+
+
 def atomic_json(path, data):
     tmp=path.with_name(path.name+f'.{os.getpid()}.tmp')
     tmp.write_text(json.dumps(data,ensure_ascii=False,indent=2,allow_nan=False)+'\n')
@@ -110,7 +116,7 @@ def _evaluate(argv):
     # silently label a run containing them as a held-out result.
     label='development' if args.include_development_cases else 'held_out_candidates'
     source_dir=Path(__file__).parent
-    policy_id=fingerprint([source_dir/x for x in ('agent.py','controller.py','geometry.py','perception.py','policy.py')])
+    policy_id=policy_fingerprint()
     runner_id=fingerprint([source_dir/x for x in ('batch_eval.py','target50.py')])
     manifest_sha=hashlib.sha256(args.cases.read_bytes()).hexdigest()
     runtime_versions={'opencv':cv2.__version__,'numpy':np.__version__,'python':sys.version.split()[0]}
