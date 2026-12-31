@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -26,7 +27,7 @@ def test_partition_disjoint_with_even_task_count():
         batch.partition(catalog, ['a', 'a'], range(5), 2, 0)
 
 
-def test_run_sets_per_task_horizons_and_reports_failures(tmp_path, monkeypatch):
+def test_run_sets_per_task_horizons_and_reports_failures(tmp_path, monkeypatch, capsys):
     commands = []
 
     def simulate(command, **kwargs):
@@ -41,6 +42,10 @@ def test_run_sets_per_task_horizons_and_reports_failures(tmp_path, monkeypatch):
                            observation_mode='rgbd', pretrain50=None)
     failed = batch.run(args, catalog, ['2', '3'], [('a', 10), ('b', 11)])
     assert failed == [('a', 10)]
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert sorted(e['exit'] for e in events) == [0, 1]
+    assert all(e['node_elapsed_seconds'] >= e['wall_seconds'] >= 0 for e in events)
+    assert all(e['jobs'] == 2 and e['rank'] == 1 for e in events)
     assert sorted(int(c[c.index('--max-steps') + 1]) for c in commands) == [300, 750]
     with pytest.raises(FileExistsError):
         batch.run(args, catalog, ['2'], [('a', 10)])

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 from casahl.benchmark import task_catalog
 from casahl.simulator_launcher import gpu_devices
@@ -33,6 +34,7 @@ def run(args, catalog, devices, jobs):
     queue = deque(jobs)
     script = Path(__file__).with_name('native_episode.py')
     failed = []
+    started = time.monotonic()
 
     def worker(gpu):
         env = dict(os.environ, CUDA_VISIBLE_DEVICES=gpu, MUJOCO_EGL_DEVICE_ID=gpu,
@@ -53,12 +55,16 @@ def run(args, catalog, devices, jobs):
                 command.append('--full-horizon')
             if args.pretrain50:
                 command.extend(['--pretrain50', str(args.pretrain50)])
+            launched = time.monotonic()
             with (directory / f'{task}-{seed}.log').open('x') as log:
                 result = subprocess.run(command, env=env, stdout=log, stderr=subprocess.STDOUT,
                                         stdin=subprocess.DEVNULL)
+            finished = time.monotonic()
             if result.returncode:
                 failed.append((task, seed))
-            print(json.dumps(dict(task=task, seed=seed, gpu=gpu, exit=result.returncode)), flush=True)
+            print(json.dumps(dict(task=task, seed=seed, gpu=gpu, exit=result.returncode,
+                                  rank=args.rank, jobs=len(jobs), wall_seconds=finished - launched,
+                                  node_elapsed_seconds=finished - started)), flush=True)
 
     slots = devices * args.workers_per_gpu
     with ThreadPoolExecutor(max_workers=min(len(jobs), len(slots))) as pool:
