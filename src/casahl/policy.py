@@ -35,6 +35,7 @@ class SceneState:
     object_position: np.ndarray | None
     target_position: np.ndarray | None
     holding: bool | None
+    orientation_ready: bool = True
 
 
 @dataclass(frozen=True)
@@ -102,7 +103,7 @@ class PickPlacePolicy:
             else:
                 return self._fail("stage_timeout")
         up = np.array([0., 0., self.config.clearance])
-        near = lambda p: np.linalg.norm(eef - p) <= self.config.position_tolerance
+        near = lambda p: state.orientation_ready and np.linalg.norm(eef - p) <= self.config.position_tolerance
         stage = self.stage
         if stage == Stage.APPROACH:
             pos, closed = obj + up, False

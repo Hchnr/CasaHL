@@ -1,0 +1,63 @@
+import unittest
+import numpy as np
+
+from casahl.agent import CodePolicy
+from casahl.controller import NativeController
+from casahl.perception import Detection, PerceptionError, command_color, find_object
+from casahl.policy import Stage
+
+
+class FakePerception:
+    def estimate(self, rgb, command):
+        return Detection(np.array([.4,.1,.1]),(5.,5.),20,1.), Detection(np.array([.55,-.1,.4]),(6.,6.),20,1.)
+
+class MissingPerception:
+    def estimate(self, rgb, command): raise PerceptionError("not found")
+
+class AgentTests(unittest.TestCase):
+    def state(self):
+        return np.array([0,0,0,0,0,0,1, .2,0,.35, 1,0,0,0, .025,-.025],dtype=float)
+
+    def test_native_control_contract(self):
+        c=NativeController(max_command=.5)
+        state=self.state()
+        action=c.action(state,np.array([.3,-.1,.35]),True)
+        self.assertEqual(action.shape,(1,12))
+        np.testing.assert_allclose(action[0,:3],[.5,-.5,0],atol=1e-6)
+        np.testing.assert_allclose(action[0,3:6],0,atol=1e-6)
+        self.assertEqual(action[0,6],1)
+        self.assertEqual(action[0,11],-1)
+        self.assertTrue(np.all(np.abs(action)<=1))
+
+    def test_closed_loop_reaches_done_in_kinematic_fixture(self):
+        agent=CodePolicy(perception=FakePerception(),settle_steps=5)
+        state=self.state()
+        obs={'state16':state,'rgb':None,'command':'pick brown object into cabinet'}
+        for _ in range(250):
+            action=agent.act(obs)
+            state[7:10] += action[0,:3] * .05
+            state[14:16] = [.01,-.01] if action[0,6] > 0 else [.025,-.025]
+            if agent.skill.stage in (Stage.DONE,Stage.FAILED): break
+        self.assertEqual(agent.skill.stage,Stage.DONE,agent.error)
+        self.assertLess(np.linalg.norm(agent.object_position-np.array([.55,-.1,.4])),.15)
+
+    def test_missing_perception_fails_closed(self):
+        agent=CodePolicy(perception=MissingPerception())
+        obs={'state16':self.state(),'rgb':None,'command':'brown cabinet'}
+        for _ in range(11): action=agent.act(obs)
+        self.assertEqual(agent.skill.stage,Stage.FAILED)
+        self.assertTrue(np.all(action[0,:6]==0))
+        self.assertEqual(action[0,6],-1)
+
+    def test_color_selection_and_ambiguity(self):
+        self.assertEqual(command_color('Place the brown item in the cabinet'),'brown')
+        with self.assertRaises(PerceptionError): command_color('put the item in the cabinet')
+        rgb=np.zeros((256,256,3),dtype=np.uint8);rgb[10:16,10:16]=[170,95,40]
+        valid=np.zeros((256,256),dtype=bool);valid[10:16,10:16]=True
+        points=np.zeros((256,256,3));points[10:16,10:16]=[.5,.1,.2]
+        candidate=find_object(points,rgb,valid,'brown')
+        np.testing.assert_allclose(candidate.position,[.5,.1,.2])
+        rgb[20:26,20:26]=[170,95,40];valid[20:26,20:26]=True;points[20:26,20:26]=[.6,-.1,.2]
+        with self.assertRaisesRegex(PerceptionError,'ambiguous'): find_object(points,rgb,valid,'brown')
+
+if __name__=='__main__': unittest.main()

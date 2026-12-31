@@ -1,0 +1,121 @@
+"""Conservative classical-vision scene estimation for pick-place experiments.
+
+This module consumes only RGB and robot state. It does not consult simulator
+objects, segmentation IDs, success state, or a neural model. Its supported task
+and color vocabulary is deliberately explicit; ambiguous scenes fail closed.
+"""
+from dataclasses import dataclass
+import re
+import cv2
+import numpy as np
+
+from .geometry import StereoRig
+
+
+class PerceptionError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class Detection:
+    position: np.ndarray
+    pixel: tuple[float, float]
+    count: int
+    score: float
+
+
+# OpenCV hue is in [0,179]. These are appearance cues, not identity labels.
+_COLORS = {
+    "brown": ((4, 25), (70, 255), (35, 235)),
+    "orange": ((5, 23), (110, 255), (90, 255)),
+    "yellow": ((22, 40), (80, 255), (100, 255)),
+    "green": ((35, 90), (55, 255), (35, 255)),
+    "red": ((0, 10), (90, 255), (50, 255)),
+    "blue": ((95, 135), (75, 255), (40, 255)),
+}
+
+
+def command_color(command):
+    words = set(re.findall(r"[a-z]+", command.lower()))
+    found = [name for name in _COLORS if name in words]
+    if len(found) != 1:
+        raise PerceptionError("expected exactly one supported object color in the command")
+    if not ({"cabinet", "cupboard"} & words):
+        raise PerceptionError("only placement in an open cabinet is currently supported")
+    return found[0]
+
+
+def find_object(points, rgb, valid, color):
+    """Find a compact, colored candidate; reject missing and ambiguous detections."""
+    if color not in _COLORS:
+        raise PerceptionError("unsupported object color")
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    bounds = _COLORS[color]
+    mask = cv2.inRange(hsv, np.array([x[0] for x in bounds], np.uint8),
+                       np.array([x[1] for x in bounds], np.uint8))
+    if color == "red":
+        mask |= cv2.inRange(hsv, np.array([170,90,50],np.uint8), np.array([179,255,255],np.uint8))
+    count, labels, stats, centroids = cv2.connectedComponentsWithStats(mask)
+    candidates = []
+    for label in range(1, count):
+        x,y,w,h,area = stats[label]
+        if area < 12 or area > rgb.shape[0]*rgb.shape[1]*0.015 or max(w,h) > 45:
+            continue
+        group = (labels == label) & valid
+        p = points[group]
+        p = p[np.isfinite(p).all(axis=1)]
+        p = p[(p[:,0] > .15) & (p[:,0] < 1.05) & (np.abs(p[:,1]) < .7) & (p[:,2] > -.15) & (p[:,2] < .85)]
+        if len(p) < 5:
+            continue
+        position = np.median(p, axis=0)
+        spread = np.percentile(p,90,axis=0) - np.percentile(p,10,axis=0)
+        if np.max(spread) > .20:
+            continue
+        compactness = area / float(w*h)
+        score = float(min(len(p),40) * compactness / (1 + 10*np.linalg.norm(spread)))
+        candidates.append(Detection(position, tuple(centroids[label]), len(p), score))
+    if not candidates:
+        raise PerceptionError("no sufficiently supported colored object candidate")
+    candidates.sort(key=lambda d: d.score, reverse=True)
+    if len(candidates)>1 and candidates[1].score > candidates[0].score*.9:
+        raise PerceptionError("colored object candidates are ambiguous")
+    return candidates[0]
+
+
+def find_cabinet_destination(points, rgb, valid, object_position):
+    """Estimate an elevated wood-colored region from stereo geometry.
+
+    This is an experimental cue, not a proof that the region is an accessible
+    cabinet floor. It intentionally rejects unsupported or weak observations.
+    """
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    mask = valid & (hsv[:,:,0] >= 5) & (hsv[:,:,0] <= 30) & (hsv[:,:,1] >= 25) & (hsv[:,:,1] <= 180)
+    mask &= (points[:,:,0] > .15) & (points[:,:,0] < 1.1) & (np.abs(points[:,:,1]) < .65)
+    mask &= (points[:,:,2] > object_position[2] + .20) & (points[:,:,2] < object_position[2] + .9)
+    p = points[mask]
+    if len(p) < 100:
+        raise PerceptionError("insufficient evidence for an elevated cabinet region")
+    edges=np.arange(object_position[2]+.20, object_position[2]+.925, .025)
+    counts,_=np.histogram(p[:,2], bins=edges)
+    i=int(np.argmax(counts))
+    if counts[i] < 35:
+        raise PerceptionError("cabinet region lacks a stable height")
+    region=p[(p[:,2]>=edges[i]) & (p[:,2]<edges[i+1])]
+    center=np.median(region,axis=0)
+    # Leave release height above the visible shelf surface.
+    center[2] += .07
+    return Detection(center, (float('nan'),float('nan')), len(region), float(counts[i]/len(p)))
+
+
+class StereoPerception:
+    def __init__(self, rig=None):
+        self.rig = rig or StereoRig()
+
+    def estimate(self, rgb, command):
+        if np.asarray(rgb).shape != (3,256,256,3):
+            raise PerceptionError("expected left, wrist, right RGB cameras")
+        color=command_color(command)
+        points, image, valid=self.rig.point_cloud(rgb[0],rgb[2])
+        obj=find_object(points,image,valid,color)
+        target=find_cabinet_destination(points,image,valid,obj.position)
+        return obj,target
