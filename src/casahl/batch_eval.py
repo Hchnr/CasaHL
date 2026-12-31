@@ -50,6 +50,8 @@ def main(argv=None):
     args=parser.parse_args(argv)
     if args.num_shards<1 or not 0<=args.shard_index<args.num_shards or args.max_control_steps<0:
         parser.error('invalid shard or max-control-steps')
+    if args.task != 'PickPlaceCounterToCabinet':
+        parser.error('the code policy currently supports PickPlaceCounterToCabinet only')
     cases=load_cases(args.cases)
     if args.case and not set(args.case)<=cases.keys():
         parser.error('one or more requested cases do not exist')
@@ -64,6 +66,7 @@ def main(argv=None):
     label='development' if args.include_development_cases else 'held_out_candidates'
     source_dir=Path(__file__).parent
     policy_id=fingerprint([source_dir/x for x in ('agent.py','controller.py','geometry.py','perception.py','policy.py')])
+    runner_id=fingerprint([source_dir/x for x in ('batch_eval.py','target50.py')])
     manifest_sha=hashlib.sha256(args.cases.read_bytes()).hexdigest()
     runtime_versions={'opencv':cv2.__version__,'numpy':np.__version__,'python':sys.version.split()[0]}
     sdk_sha=hashlib.sha256(args.sdk_zip.read_bytes()).hexdigest() if not args.dry_run else None
@@ -85,7 +88,7 @@ def main(argv=None):
         baseline_bytes=baseline_path.read_bytes()
         baseline_sha=hashlib.sha256(baseline_bytes).hexdigest()
         identity={'case_id':case_id,'policy_sha256':policy_id,'manifest_sha256':manifest_sha,'case_sha256':case_digest,
-                  'baseline_sha256':baseline_sha,'sdk_sha256':sdk_sha,'runtime_versions':runtime_versions,
+                  'baseline_sha256':baseline_sha,'sdk_sha256':sdk_sha,'runner_sha256':runner_id,'runtime_versions':runtime_versions,
                   'evaluation_label':label,'max_control_steps':args.max_control_steps}
         if summary_path.exists():
             previous=json.loads(summary_path.read_text())
@@ -120,6 +123,8 @@ def main(argv=None):
         except Exception as exc:
             failures+=1
             summary.update(status='failed',error_type=type(exc).__name__)
+            if type(exc) in (ValueError, FileNotFoundError):
+                summary['error']=str(exc)[:300]
             # Network exceptions may contain private endpoints, so do not save them.
         finally:
             if video is not None: video.release()

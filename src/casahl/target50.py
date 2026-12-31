@@ -41,6 +41,8 @@ def validate_observation(observation, case, initial_rgb_sha256=None):
             raise ValueError("frozen initial state was not verified")
         if initial_rgb_sha256 is None or meta.get("rgb_sha256") != initial_rgb_sha256:
             raise ValueError("frozen initial RGB snapshots do not match")
+        if (meta.get("initial_rgb_validation") or "strict") != "strict":
+            raise ValueError("initial RGB validation is not strict")
 
 
 def run_case(client, case, policy, initial_rgb_sha256, max_steps=0, trace=None):
@@ -53,6 +55,8 @@ def run_case(client, case, policy, initial_rgb_sha256, max_steps=0, trace=None):
     try:
         obs = client.create(case_id=case["case_id"], request_id=request_id + "-create")
         validate_observation(obs, case, initial_rgb_sha256)
+        simulator_identity={k: obs.metadata.get(k) for k in
+                            ("renderer_backend", "initial_state_verified", "initial_rgb_validation", "rgb_sha256")}
         policy.reset()
         while not obs.done:
             step = obs.metadata["step"]
@@ -69,7 +73,7 @@ def run_case(client, case, policy, initial_rgb_sha256, max_steps=0, trace=None):
             if trace is not None:
                 trace({"step":step, "action":action[0].tolist(),
                        "stage":getattr(getattr(policy, "skill", None), "stage", None),
-                       "policy_error":getattr(policy, "error", None)}, arrays["history_rgb"][-1])
+                       "policy_error":getattr(policy, "error", None), "simulator_identity":simulator_identity}, arrays["history_rgb"][-1])
             obs = client.step(obs, action, request_id=f"{request_id}-step-{step}", return_transitions=True)
             validate_observation(obs, case)
             if obs.metadata["step"] != step + 1 or not np.array_equal(obs.arrays["applied_actions"], action):
@@ -80,7 +84,7 @@ def run_case(client, case, policy, initial_rgb_sha256, max_steps=0, trace=None):
                 "terminated": bool(meta["terminated"]), "truncated": bool(meta["truncated"]),
                 "steps": meta["step"], "elapsed_seconds": time.monotonic() - started,
                 "policy_stage":getattr(getattr(policy, "skill", None), "stage", None),
-                "policy_error":getattr(policy, "error", None)}
+                "policy_error":getattr(policy, "error", None), "simulator_identity":simulator_identity}
     finally:
         if obs is not None:
             client.close(obs.environment_id)

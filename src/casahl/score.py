@@ -19,12 +19,18 @@ def score(cases, result_dir, selected, expected_manifest_sha=None):
         result=json.loads(file.read_text())
         if result.get('case_id')!=case_id or result.get('status')!='completed' or result.get('max_control_steps')!=0:
             raise ValueError(f'case is incomplete or misidentified: {case_id}')
+        if not isinstance(result.get('terminated'),bool) or not isinstance(result.get('truncated'),bool) or not (result['terminated'] or result['truncated']):
+            raise ValueError(f'case has no official terminal flag: {case_id}')
+        if not isinstance(result.get('steps'),int) or not 0 <= result['steps'] <= cases[case_id]['match']['official_horizon']:
+            raise ValueError(f'case has invalid control step count: {case_id}')
+        if not isinstance(result.get('runtime_versions'),dict):
+            raise ValueError(f'case has no runtime identity: {case_id}')
         if not isinstance(result.get('success'),bool):
             raise ValueError(f'case has invalid success: {case_id}')
         expected_case_sha=hashlib.sha256(json.dumps(cases[case_id],sort_keys=True,ensure_ascii=False).encode()).hexdigest()
         if result.get('case_sha256') != expected_case_sha or (expected_manifest_sha is not None and result.get('manifest_sha256') != expected_manifest_sha):
             raise ValueError(f'case or manifest fingerprint mismatch: {case_id}')
-        identity=(result.get('policy_sha256'), result.get('manifest_sha256'),result.get('sdk_sha256'),
+        identity=(result.get('policy_sha256'), result.get('manifest_sha256'),result.get('sdk_sha256'),result.get('runner_sha256'),
                   json.dumps(result.get('runtime_versions'),sort_keys=True),result.get('evaluation_label'))
         if None in identity or not identity[0] or not identity[1] or not identity[2]:
             raise ValueError(f'case has incomplete evaluation identity: {case_id}')
@@ -40,8 +46,8 @@ def score(cases, result_dir, selected, expected_manifest_sha=None):
                       'wilson_95':wilson_interval(successes,n)}
     n=sum(x['episodes'] for x in report.values());s=sum(x['successes'] for x in report.values())
     return {'policy_sha256':policy_identity[0],'manifest_sha256':policy_identity[1],
-            'sdk_sha256':policy_identity[2],'runtime_versions':json.loads(policy_identity[3]),
-            'evaluation_label':policy_identity[4], 'tasks':report,
+            'sdk_sha256':policy_identity[2],'runner_sha256':policy_identity[3],'runtime_versions':json.loads(policy_identity[4]),
+            'evaluation_label':policy_identity[5], 'tasks':report,
             'overall':{'successes':s,'episodes':n,'episode_success_rate':s/n,
                        'task_mean_success_rate':sum(x['success_rate'] for x in report.values())/len(report)}}
 

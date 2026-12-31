@@ -118,6 +118,20 @@ class StereoPerception:
         if np.asarray(rgb).shape != (3,256,256,3):
             raise PerceptionError("expected left, wrist, right RGB cameras")
         color=command_color(command)
+        # Verify calibration against public image correspondences. This does not
+        # guarantee depth accuracy but avoids acting on obviously invalid rigs.
+        left,right=self.rig.rectify(rgb[0],rgb[2])
+        detector=cv2.SIFT_create()
+        key1,desc1=detector.detectAndCompute(left,None)
+        key2,desc2=detector.detectAndCompute(right,None)
+        if desc1 is None or desc2 is None:
+            raise PerceptionError("insufficient visual texture to check stereo calibration")
+        pairs=cv2.BFMatcher().knnMatch(desc1,desc2,k=2)
+        matches=[pair[0] for pair in pairs if len(pair)==2 and pair[0].distance < .75*pair[1].distance]
+        aligned=sum(1 for m in matches if abs(key1[m.queryIdx].pt[1]-key2[m.trainIdx].pt[1])<4
+                    and key1[m.queryIdx].pt[0]-key2[m.trainIdx].pt[0]>0)
+        if aligned < 6 or aligned / max(len(matches),1) < .4:
+            raise PerceptionError("stereo images do not support the assumed camera calibration")
         points, image, valid=self.rig.point_cloud(rgb[0],rgb[2])
         obj=find_object(points,image,valid,color)
         target=find_cabinet_destination(points,image,valid,obj.position)

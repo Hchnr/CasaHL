@@ -61,4 +61,25 @@ class AgentTests(unittest.TestCase):
         rgb[20:26,20:26]=[170,95,40];valid[20:26,20:26]=True;points[20:26,20:26]=[.6,-.1,.2]
         with self.assertRaisesRegex(PerceptionError,'ambiguous'): find_object(points,rgb,valid,'brown')
 
+class GymAdapterTests(unittest.TestCase):
+    def test_public_observation_and_native_action_mapping(self):
+        from casahl.gym_policy import RoboCasaGymPolicy
+        class FakePolicy:
+            def reset(self): pass
+            def act(self, obs):
+                assert set(obs) == {'rgb','state16','command'}
+                assert obs['rgb'].shape == (3,256,256,3)
+                return np.array([[.1,.2,.3,.4,.5,.6,1,0,0,0,0,-1]],dtype=np.float32)
+        image=np.zeros((256,256,3),np.uint8)
+        obs={'state.base_position':[0,0,0],'state.base_rotation':[0,0,0,1],
+             'state.end_effector_position_relative':[.2,0,.3],
+             'state.end_effector_rotation_relative':[0,0,0,1],'state.gripper_qpos':[.02,-.02],
+             'video.robot0_agentview_left':image,'video.robot0_eye_in_hand':image,
+             'video.robot0_agentview_right':image,'annotation.human.task_description':'test'}
+        p=RoboCasaGymPolicy(FakePolicy());p.reset(1);action=p.act(obs)
+        np.testing.assert_allclose(action['action.end_effector_position'],[.1,.2,.3])
+        np.testing.assert_allclose(action['action.end_effector_rotation'],[.4,.5,.6])
+        self.assertEqual(action['action.gripper_close'][0],1)
+        self.assertEqual(action['action.control_mode'][0],-1)
+
 if __name__=='__main__': unittest.main()
