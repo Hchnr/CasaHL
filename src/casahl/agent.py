@@ -3,6 +3,7 @@ import cv2
 import numpy as np
 
 from .controller import NativeController
+from .depth import cabinet_grasp, cloud
 from .geometry import state16_poses
 from .perception import PerceptionError, StereoPerception
 from .policy import PickPlacePolicy, SceneState, Stage
@@ -38,6 +39,8 @@ class CodePolicy:
         self.missing_steps=0
         self.gaps=[]
         self.open_gap = None
+        self.grasp_yaw = None
+        self.controller.desired_rotation = np.diag([1., -1., -1.])
         self._diagnostics={}
 
     def diagnostics(self):
@@ -66,7 +69,20 @@ class CodePolicy:
             return self.perception.estimate(observation['rgb'], observation['command'])
         if self.object_position is None or self.target_position is None:
             try:
-                obj,target=estimate()
+                if 'depth' in observation and isinstance(self.perception, StereoPerception):
+                    from .perception import command_color
+                    command_color(observation['command'])
+                    try:
+                        obj, target, self.grasp_yaw = cabinet_grasp(cloud(observation['depth']))
+                    except PerceptionError as exc:
+                        self._diagnostics['depth_error'] = str(exc)
+                        obj, target = estimate()
+                    else:
+                        c, s = np.cos(self.grasp_yaw), np.sin(self.grasp_yaw)
+                        self.controller.desired_rotation = np.array([[c, s, 0.], [s, -c, 0.], [0., 0., -1.]])
+                        self._diagnostics['grasp_yaw'] = self.grasp_yaw
+                else:
+                    obj,target=estimate()
                 self.object_world=base.transform(obj.position)
                 self.target_world=base.transform(target.position)
                 self.object_position=obj.position.copy()
@@ -87,7 +103,7 @@ class CodePolicy:
         stage=self.skill.stage
         # Near contact the fingers occlude the object. Maintain the last
         # reliable world estimate rather than following the occluder.
-        if stage == Stage.APPROACH and self.steps % 8 == 0:
+        if stage == Stage.APPROACH and self.grasp_yaw is None and self.steps % 8 == 0:
             try:
                 obj, target = estimate()
                 if np.linalg.norm(obj.position-self.object_position) < .04:

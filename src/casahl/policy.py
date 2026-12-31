@@ -125,7 +125,7 @@ class PickPlacePolicy:
             pos, closed = obj + up, False
             if target[2] - obj[2] > 2 * self.config.clearance + .05:
                 # Lower the wrist on the near side of the shelf first.
-                pos[2] = obj[2] + min(self.config.clearance, .12)
+                pos[2] = obj[2] + min(self.config.clearance, .045)
                 if eef[2] > pos[2] + self.config.position_tolerance:
                     pos[0] = min(eef[0], obj[0])
                     return Goal(pos, closed, stage)
@@ -161,7 +161,9 @@ class PickPlacePolicy:
             pos, closed = obj + up, True
             # The object moves with the hand: compare against a fixed lift height.
             if self._lift_height is None:
-                self._lift_height = eef[2] + self.config.clearance
+                # Clear the counter before retracting under an overhead shelf.
+                distance = min(self.config.clearance, .034) if self._upper else self.config.clearance
+                self._lift_height = eef[2] + distance
             pos = np.array([eef[0], eef[1], self._lift_height])
             if eef[2] >= self._lift_height - self.config.position_tolerance:
                 self._lift_height = None

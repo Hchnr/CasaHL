@@ -34,7 +34,7 @@ def test_public_inputs_and_early_stop(tmp_path, monkeypatch, stage, success, ste
     policy.skill.stage.value = stage
     policy.act.return_value = np.zeros((1, 12))
     policy.diagnostics.return_value = {}
-    monkeypatch.setattr(native_episode, 'CodePolicy', lambda: policy)
+    monkeypatch.setattr(native_episode, 'KitchenPolicy', lambda: policy)
     result = native_episode.run_episode(tmp_path, 1, 42, 'target', 2, Mock(return_value=env),
                                         lambda obs: np.zeros(16))
     public = policy.act.call_args.args[0]
@@ -57,3 +57,29 @@ def test_no_summary_on_failure(tmp_path):
         native_episode.run_episode(tmp_path, 0, 5, 'pretrain', 1, Mock(return_value=env), Mock())
     env.close.assert_called_once()
     assert not (tmp_path / 'node0' / 'seed5' / 'summary.json').exists()
+
+
+def test_full_horizon_continues_after_policy_reports_failure(tmp_path, monkeypatch):
+    env = fake_env()
+    env._check_success.return_value = False
+    policy = Mock(error='failed')
+    policy.skill.stage.value = 'failed'
+    policy.act.return_value = np.zeros((1, 12))
+    policy.diagnostics.return_value = {}
+    monkeypatch.setattr(native_episode, 'KitchenPolicy', lambda: policy)
+    result = native_episode.run_episode(tmp_path, 0, 55, 'pretrain', 3, Mock(return_value=env),
+                                        lambda obs: np.zeros(16), task='OpenDrawer', full_horizon=True)
+    assert result['step'] == 3 and result['full_horizon']
+    assert result['observation_mode'] == 'rgb' and result['task'] == 'OpenDrawer'
+    assert env.step.call_count == 3
+
+
+def test_native_sensor_adapter_ignores_nonpublic_observations():
+    keys = ('base_pos', 'base_quat', 'base_to_eef_pos', 'base_to_eef_quat', 'gripper_qpos')
+    state = np.arange(16, dtype=float)
+    obs = dict(zip(('robot0_' + k for k in keys), np.split(state, [3, 7, 10, 14])))
+    obs['object-state'] = np.full(100, np.nan)
+    np.testing.assert_array_equal(native_episode.public_state(obs), state)
+    obs['robot0_gripper_qpos'] = np.ones(3)
+    with pytest.raises(ValueError):
+        native_episode.public_state(obs)
