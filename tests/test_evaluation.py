@@ -1,8 +1,11 @@
+import hashlib
 import unittest
 import numpy as np
 
 from casahl.evaluation import run_episode, wilson_interval
 from casahl.target50 import run_case
+
+RGB_HASH = hashlib.sha256(np.zeros((3, 256, 256, 3), dtype=np.uint8).tobytes()).hexdigest()
 
 
 class Space:
@@ -28,7 +31,7 @@ class TargetObs:
             "camera_names":["robot0_agentview_left", "robot0_eye_in_hand", "robot0_agentview_right"],
             "control_frequency_hz":20, "success_check_interval":1, "step":step,
             "native_action_parts":{"right":[0,6], "right_gripper":[6,7], "base":[7,10], "torso":[10,11]},
-            "initial_state_verified":True, "rgb_sha256":"hash", "success":step==2,
+            "initial_state_verified":True, "rgb_sha256":RGB_HASH, "success":step==2,
             "terminated":False, "truncated":step==2}
         self.arrays = {"history_rgb":np.zeros((1, 3, 256, 256, 3), dtype=np.uint8),
                        "state_history":np.zeros((1,16)), "history_steps":np.array([step]),
@@ -65,7 +68,7 @@ class EvaluationTests(unittest.TestCase):
         case = {"case_id":"target50-1", "command":"put it away", "match":
                 {"task_name":"task", "official_horizon":2, "suite":"atomic_seen"}}
         client = Client()
-        result=run_case(client, case, TestPolicy(), "hash", max_steps=1)
+        result=run_case(client, case, TestPolicy(), RGB_HASH, max_steps=1)
         self.assertEqual(result["status"], "partial")
         self.assertTrue(client.closed)
         client = Client()
@@ -73,8 +76,21 @@ class EvaluationTests(unittest.TestCase):
             run_case(client, case, TestPolicy(), "wrong")
         self.assertTrue(client.closed)
         client = Client()
-        result=run_case(client, case, TestPolicy(), "hash")
+        result=run_case(client, case, TestPolicy(), RGB_HASH)
         self.assertEqual(result["status"], "completed")
         self.assertTrue(result["success"])
+
+    def test_target50_rejects_corrupted_rgb_despite_matching_metadata(self):
+        case = {"case_id":"target50-1", "command":"put it away", "match":
+                {"task_name":"task", "official_horizon":2, "suite":"atomic_seen"}}
+        class CorruptClient(Client):
+            def create(self, **kwargs):
+                observation = TargetObs(0)
+                observation.arrays["history_rgb"][0, 0, 0, 0, 0] = 1
+                return observation
+        client = CorruptClient()
+        with self.assertRaisesRegex(ValueError, "received initial RGB"):
+            run_case(client, case, TestPolicy(), RGB_HASH)
+        self.assertTrue(client.closed)
 
 if __name__ == "__main__": unittest.main()

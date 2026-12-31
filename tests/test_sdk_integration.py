@@ -23,7 +23,7 @@ class SDKIntegrationTests(unittest.TestCase):
         cameras=['robot0_agentview_left','robot0_eye_in_hand','robot0_agentview_right']
         state=np.array([0,0,0,0,0,0,1,.3,0,.3,1,0,0,0,.025,-.025],dtype=np.float64)
         rgb=np.zeros((1,3,256,256,3),dtype=np.uint8)
-        rgb_hash={'left':'a','wrist':'b','right':'c'}
+        rgb_hash=hashlib.sha256(rgb[-1].tobytes()).hexdigest()
         class Handler(BaseHTTPRequestHandler):
             step=0
             closed=False

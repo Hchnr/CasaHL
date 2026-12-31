@@ -1,4 +1,5 @@
 """Reference-compatible frozen-case protocol, independent of a policy backend."""
+import hashlib
 import json
 import time
 import uuid
@@ -44,6 +45,9 @@ def validate_observation(observation, case, initial_rgb_sha256=None):
             raise ValueError("frozen initial state was not verified")
         if initial_rgb_sha256 is None or meta.get("rgb_sha256") != initial_rgb_sha256:
             raise ValueError("frozen initial RGB snapshots do not match")
+        actual_rgb_sha256 = hashlib.sha256(np.ascontiguousarray(rgb).tobytes()).hexdigest()
+        if actual_rgb_sha256 != initial_rgb_sha256:
+            raise ValueError("received initial RGB data does not match the frozen RGB hash")
         if (meta.get("initial_rgb_validation") or "strict") != "strict":
             raise ValueError("initial RGB validation is not strict")
 
