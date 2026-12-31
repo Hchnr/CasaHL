@@ -82,3 +82,35 @@ def test_failed_approach_stops(monkeypatch):
     assert agent.stage == Phase.FAILED and agent.error == 'stage_timeout'
     action = agent.act(obs)
     assert np.all(action[0, :6] == 0) and np.all(action[0, 7:11] == 0)
+
+
+def test_blocked_base_retracts_loaded_arm():
+    policy = DrawerPolicy()
+    obs = observation()
+    state = obs['state16']
+    state[7:10] = [.63, -.1, .075]
+    policy.start = state[7:10].copy()
+    policy.pull_world = np.array([.7, -.1, .775])
+    policy._enter(Phase.PULL)
+    for _ in range(8):
+        assert policy.act(obs)[0, 0] == 0.
+    assert policy.act(obs)[0, 0] < 0
+    assert policy.diagnostics()['arm_retreat'] > 0
+    policy.reset()
+    assert not policy.base_track and not policy.retreat
+
+
+def test_insertion_blocked_below_target_retries_once():
+    policy = DrawerPolicy()
+    obs = observation()
+    state = obs['state16']
+    state[7:10] = [.61, -.1, .05]
+    policy.pull_world = np.array([.62, -.1, .77])
+    policy._enter(Phase.INSERT)
+    for _ in range(8):
+        policy.act(obs)
+    assert policy.stage == Phase.APPROACH and policy.bias > 0
+    policy._enter(Phase.INSERT)
+    for _ in range(8):
+        policy.act(obs)
+    assert policy.stage == Phase.INSERT

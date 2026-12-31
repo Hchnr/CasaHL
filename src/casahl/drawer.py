@@ -74,12 +74,13 @@ class Phase(str, Enum):
 
 class DrawerPolicy:
     """Pinch a horizontal bar vertically, then pull using the mobile base."""
-    def __init__(self, inset=.018, roll=-1, tilt=-.18, standoff=.64, lateral=-.10):
+    def __init__(self, inset=.018, roll=-1, tilt=-.18, standoff=.64, lateral=-.10, retraction=.005):
         if roll not in (-1, 1) or not .0 <= inset <= .05 or not -.5 < tilt < .5 or not .4 < standoff < .7:
             raise ValueError('invalid drawer controller settings')
         self.inset = inset
         self.standoff = standoff
         self.lateral = lateral
+        self.retraction = retraction
         self.controller = NativeController(max_command=.68)
         c, s = np.cos(tilt), np.sin(tilt)
         self.controller.desired_rotation = np.array([[0., roll*s, c], [roll, 0., 0.], [0., roll*c, -s]])
@@ -91,6 +92,8 @@ class DrawerPolicy:
 
     def reset(self):
         self.error = self.pull_world = self.start = None
+        self.retreat = self.bias = 0.
+        self.base_track = []
         self._diag = {}
         self._enter(Phase.OBSERVE)
 
@@ -143,6 +146,7 @@ class DrawerPolicy:
         stalled = len(self.recent) == 8 and np.linalg.norm(np.ptp(self.recent, axis=0)) < .003
         goal = target.copy()
         goal[0] += self.inset
+        goal[2] += self.bias
         closed = self.stage in (Phase.GRIP, Phase.PULL)
         if self.stage == Phase.APPROACH:
             goal[0] -= .105
@@ -151,6 +155,13 @@ class DrawerPolicy:
         elif self.stage == Phase.INSERT:
             if np.linalg.norm(goal - hand.position) < .006 or (stalled and hand.position[0] >= target[0] - .005):
                 self._enter(Phase.GRIP)
+            elif stalled and not self.bias and abs(target[0] - hand.position[0]) < .022:
+                # A finger may hit the bar, pushing the open hand off centre.
+                # Clear the bar, then reinsert from the opposite side of that offset.
+                self.bias = float(np.clip((target[2] - hand.position[2]) * .6, -.014, .014))
+                if abs(self.bias) < .004:
+                    self.bias = .004
+                self._enter(Phase.APPROACH)
         elif self.stage == Phase.GRIP:
             if self.steps >= 15:
                 self.start = hand.position.copy()
@@ -158,6 +169,13 @@ class DrawerPolicy:
         elif self.stage == Phase.PULL:
             goal = self.start.copy()
             distance = target[0] - hand.position[0]
+            self.base_track = (self.base_track + [target[0]])[-9:]
+            # The base can hit an island or wall before the drawer is open.
+            # While the jaws are still loaded, use the remaining arm travel.
+            if len(self.base_track) == 9 and np.ptp(self.base_track) < .009 and gap > .004:
+                self.retreat = min(.24, self.retreat + self.retraction)
+            goal[0] -= self.retreat
+            self._diag['arm_retreat'] = self.retreat
             if distance > .42:
                 self._enter(Phase.DONE)
             elif distance > .05 and gap < .003:

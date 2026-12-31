@@ -43,11 +43,23 @@ def panels(points):
                       (sign*y < .90) & (z > .26) & (z < .54)]
         if len(side) < 120:
             continue
+        # An adjacent counter or side wall can be closer than either door.
+        # Isolate the horizontal run anchored at the fridge before fitting
+        # the leading edge and cap knob overhang relative to that panel.
+        by_x = side[np.argsort(side[:, 0])]
+        gaps = np.flatnonzero(np.diff(by_x[:, 0]) > .10)
+        if gaps.size:
+            side = by_x[gaps[-1]+1:]
+        if len(side) < 120:
+            continue
         front = float(np.percentile(side[:, 0], 3))
         edge = side[side[:, 0] < front + .08]
         if len(edge) < 45 or np.ptp(edge[:, 2]) < .075:
             continue
+        back = side[side[:, 0] > front + .065]
         outer = float(np.percentile(sign * edge[:, 1], 90))
+        if len(back) > 50:
+            outer = min(outer, float(np.median(sign * back[:, 1])) + .12)
         if .21 < face - front < 1.15:
             result.append(Panel(front, sign * outer, face))
     return result
@@ -70,12 +82,16 @@ class FridgePolicy:
     The arm supplies a compliant contact point. The mobile base follows
     errors measured in the initial robot frame, including any contact drift.
     """
-    def __init__(self, reach=.42, inset=.30, speed=.75):
-        if not .32 <= reach <= .6 or not .1 <= inset <= .6 or not .4 <= speed <= 1:
+    def __init__(self, reach=.36, inset=.42, speed=.90, clearance=.14, far_first=True):
+        if not .24 <= reach <= .6 or not .1 <= inset <= .6 or not .4 <= speed <= 1:
             raise ValueError('invalid reach, inset or speed')
+        if not .07 <= clearance <= .3:
+            raise ValueError('invalid door clearance')
         self.reach = reach
         self.inset = inset
         self.speed = speed
+        self.clearance = clearance
+        self.far_first = far_first
         self.controller = NativeController(max_command=.65)
         self.reset()
 
@@ -86,6 +102,7 @@ class FridgePolicy:
     def reset(self):
         self.error = self.origin = None
         self.doors = []
+        self.arm = np.array([self.reach, 0., .38])
         self._diag = {}
         self._enter(Phase.OBSERVE)
 
@@ -93,6 +110,7 @@ class FridgePolicy:
         self.stage = stage
         self.count = 0
         self.recent = []
+        self.extend = False
 
     def diagnostics(self):
         return dict(self._diag)
@@ -115,6 +133,8 @@ class FridgePolicy:
             self.doors = panels(cloud(observation['depth']))
             if not self.doors:
                 return self._fail(state, 'missing_vertical_panel')
+            if self.far_first:
+                self.doors.sort(key=lambda panel: abs(panel.side_y), reverse=True)
             self.origin = base
             self._diag['perception'] = 'accepted'
             self._enter(Phase.BACK)
@@ -127,23 +147,23 @@ class FridgePolicy:
         stalled = len(self.recent) == 10 and np.linalg.norm(np.ptp(self.recent, axis=0)) < .015
         sign = np.sign(door.side_y)
         tip, outer = door.edge_x, door.side_y
-        clear = tip - .17
-        flank = outer + sign * .14
+        clear = tip - self.clearance
+        flank = outer + sign * .12
         contact = tip + self.inset * door.radius
         sweep = door.radius * .66
         end = outer - sign * sweep
         x, y = pos[:2]
         if self.stage == Phase.BACK:
             goal = [clear, y]
-            if x < clear + .025 and abs(hand.position[0] - self.reach) < .04:
+            if x < clear + .025 or (stalled and x < tip - .07):
                 self._enter(Phase.OUTSIDE)
         elif self.stage == Phase.OUTSIDE:
             goal = [clear, flank]
-            if sign * (flank - y) < .035:
+            if sign * (flank - y) < .025 or (stalled and sign * (y - outer) > .048):
                 self._enter(Phase.ENGAGE)
         elif self.stage == Phase.ENGAGE:
             goal = [contact, flank]
-            if x > contact - .025 or (x > tip + .025 and stalled):
+            if x > contact - .025 or (x > tip + .025 and stalled) or hand.position[0] < .17:
                 self._enter(Phase.SWEEP)
         elif self.stage == Phase.SWEEP:
             # As the contact travels toward the center, move forward along
@@ -161,13 +181,20 @@ class FridgePolicy:
         local = (base.rotation.T @ self.origin.rotation @ error)[:2]
         velocity = np.where(np.abs(local) > .018,
                             np.sign(local) * np.clip(6*np.abs(local), .35, self.speed), 0.)
-        # When the base cannot move any further, use residual arm travel.
-        arm = np.array([self.reach, 0., .38])
-        if stalled and self.stage != Phase.BACK:
-            arm[:2] += np.clip(local, -.12, .12)
-        action = self.controller.action(state, arm, True)
+        # If the base is blocked by a counter, complete the approach with
+        # the arm instead. Preserve that reach as we round the door edge.
+        if stalled and self.stage in (Phase.BACK, Phase.OUTSIDE, Phase.ENGAGE):
+            self.extend = True
+        if self.extend:
+            self.arm[:2] = np.clip(hand.position[:2] + local, [.17, -.53], [.56, .53])
+        elif self.stage == Phase.SWEEP:
+            self.arm[1] = np.sign(self.arm[1]) * max(abs(self.arm[1]) - .015, 0.)
+        elif self.stage == Phase.PUSH:
+            self.arm[0] = max(self.arm[0], self.reach)
+        action = self.controller.action(state, self.arm, True)
         action[0, 7:9] = velocity
         self._diag.update(stage_after=self.stage.value, eef_initial=pos.tolist(),
                           goal_initial=np.array(goal).tolist(), stalled=bool(stalled),
-                          edge_x=tip, side_y=outer, face_x=door.face_x, remaining=len(self.doors))
+                          edge_x=tip, side_y=outer, face_x=door.face_x, remaining=len(self.doors),
+                          arm_goal=self.arm.tolist())
         return action
