@@ -34,12 +34,27 @@ def validate_observation(observation, case, initial_rgb_sha256=None):
         raise ValueError("native Control12 action slots do not match the reference controller")
     if not 0 <= meta["step"] <= meta["horizon"]:
         raise ValueError("invalid step")
-    rgb = arrays["history_rgb"][-1]
-    state = arrays["state_history"][-1]
+    if initial_rgb_sha256 is not None and meta["step"] != 0:
+        raise ValueError("frozen episode did not start at step zero")
+    if meta["step"] == 0:
+        # Create includes history by default. Check its last sample against the
+        # frozen snapshot before giving the first observation to the policy.
+        if arrays["history_steps"][-1] != 0:
+            raise ValueError("observation history is not synchronized")
+        rgb = arrays["history_rgb"][-1]
+        state = arrays["state_history"][-1]
+    else:
+        # Even without RGB history, the SDK reports one transition index and
+        # state for each applied action, and the current camera/state bundle.
+        rgb, state = arrays["rgb"], arrays["state16"]
+        if not np.array_equal(arrays.get("transition_steps"), [meta["step"]]):
+            raise ValueError("transition step is not synchronized")
+        if not np.array_equal(arrays.get("transition_states"), state[None, :]):
+            raise ValueError("transition state is not synchronized")
+        if meta.get("success_last_checked_step") != meta["step"]:
+            raise ValueError("success was not checked at the current step")
     if rgb.shape != (3, 256, 256, 3) or rgb.dtype != np.uint8 or state.shape != (16,) or not np.isfinite(state).all():
         raise ValueError("invalid RGB or State16")
-    if arrays["history_steps"][-1] != meta["step"]:
-        raise ValueError("observation history is not synchronized")
     if meta["step"] == 0:
         if meta.get("initial_state_verified") is not True:
             raise ValueError("frozen initial state was not verified")
@@ -50,6 +65,7 @@ def validate_observation(observation, case, initial_rgb_sha256=None):
             raise ValueError("received initial RGB data does not match the frozen RGB hash")
         if (meta.get("initial_rgb_validation") or "strict") != "strict":
             raise ValueError("initial RGB validation is not strict")
+    return rgb, state
 
 
 def run_case(client, case, policy, initial_rgb_sha256, max_steps=0, trace=None):
@@ -61,7 +77,7 @@ def run_case(client, case, policy, initial_rgb_sha256, max_steps=0, trace=None):
     request_id = uuid.uuid4().hex
     try:
         obs = client.create(case_id=case["case_id"], request_id=request_id + "-create")
-        validate_observation(obs, case, initial_rgb_sha256)
+        rgb, state = validate_observation(obs, case, initial_rgb_sha256)
         simulator_identity={k: obs.metadata.get(k) for k in
                             ("renderer_backend", "initial_state_verified", "initial_rgb_validation", "rgb_sha256")}
         policy.reset()
@@ -71,10 +87,8 @@ def run_case(client, case, policy, initial_rgb_sha256, max_steps=0, trace=None):
                 break
             # Only raw public arrays and task instruction are passed to the policy;
             # metadata includes success and other evaluation-only information.
-            arrays = obs.arrays
             policy_started = time.monotonic()
-            action = np.asarray(policy.act({"rgb": arrays["history_rgb"][-1],
-                                            "state16": arrays["state_history"][-1],
+            action = np.asarray(policy.act({"rgb": rgb, "state16": state,
                                             "command": case["command"]}))
             policy_seconds = time.monotonic() - policy_started
             if action.shape != (1, 12) or action.dtype not in (np.float32, np.float64) or not np.isfinite(action).all():
@@ -84,9 +98,10 @@ def run_case(client, case, policy, initial_rgb_sha256, max_steps=0, trace=None):
                        "stage":getattr(getattr(policy, "skill", None), "stage", None),
                        "policy_error":getattr(policy, "error", None), "policy_seconds":policy_seconds,
                        "diagnostics":policy.diagnostics() if callable(getattr(policy, "diagnostics", None)) else None,
-                       "simulator_identity":simulator_identity}, arrays["history_rgb"][-1])
-            obs = client.step(obs, action, request_id=f"{request_id}-step-{step}", return_transitions=True)
-            validate_observation(obs, case)
+                       "simulator_identity":simulator_identity}, rgb)
+            obs = client.step(obs, action, request_id=f"{request_id}-step-{step}",
+                              include_history=False, return_transitions=False)
+            rgb, state = validate_observation(obs, case)
             if obs.metadata["step"] != step + 1 or not np.array_equal(obs.arrays["applied_actions"], action):
                 raise ValueError("simulator did not apply exactly one requested control step")
         meta = obs.metadata

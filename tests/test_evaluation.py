@@ -33,9 +33,16 @@ class TargetObs:
             "native_action_parts":{"right":[0,6], "right_gripper":[6,7], "base":[7,10], "torso":[10,11]},
             "initial_state_verified":True, "rgb_sha256":RGB_HASH, "success":step==2,
             "terminated":False, "truncated":step==2}
-        self.arrays = {"history_rgb":np.zeros((1, 3, 256, 256, 3), dtype=np.uint8),
-                       "state_history":np.zeros((1,16)), "history_steps":np.array([step]),
-                       "applied_actions":np.zeros((1,12), dtype=np.float32)}
+        if step == 0:
+            self.arrays = {"history_rgb":np.zeros((1, 3, 256, 256, 3), dtype=np.uint8),
+                           "state_history":np.zeros((1,16)), "history_steps":np.array([0])}
+        else:
+            self.metadata["success_last_checked_step"] = step
+            self.arrays = {"rgb":np.full((3, 256, 256, 3), step, dtype=np.uint8),
+                           "state16":np.full(16, step, dtype=float),
+                           "transition_states":np.full((1,16), step, dtype=float),
+                           "transition_steps":np.array([step]),
+                           "applied_actions":np.zeros((1,12), dtype=np.float32)}
         self.done = step == 2
         self.environment_id = "world"
 
@@ -46,9 +53,10 @@ class Client:
     def close(self, env_id): self.closed = True
 
 class TestPolicy:
-    def reset(self): pass
+    def reset(self): self.steps = []
     def act(self, obs):
         assert set(obs) == {"rgb", "state16", "command"}
+        self.steps.append((int(obs["rgb"][0, 0, 0, 0]), float(obs["state16"][0])))
         return np.zeros((1,12), dtype=np.float32)
 
 class EvaluationTests(unittest.TestCase):
@@ -76,9 +84,34 @@ class EvaluationTests(unittest.TestCase):
             run_case(client, case, TestPolicy(), "wrong")
         self.assertTrue(client.closed)
         client = Client()
-        result=run_case(client, case, TestPolicy(), RGB_HASH)
+        policy = TestPolicy()
+        frames = []
+        result=run_case(client, case, policy, RGB_HASH, trace=lambda _, rgb: frames.append(int(rgb[0, 0, 0, 0])))
         self.assertEqual(result["status"], "completed")
         self.assertTrue(result["success"])
+        self.assertEqual(policy.steps, [(0, 0.), (1, 1.)])
+        self.assertEqual(frames, [0, 1])
+
+    def test_target50_rejects_unsynchronized_step_and_incorrect_action(self):
+        case = {"case_id":"target50-1", "command":"put it away", "match":
+                {"task_name":"task", "official_horizon":2, "suite":"atomic_seen"}}
+        for field, message in (("transition_steps", "transition step"),
+                               ("transition_states", "transition state"),
+                               ("success_last_checked_step", "success was not checked"),
+                               ("applied_actions", "exactly one requested control step")):
+            with self.subTest(field=field):
+                class StaleClient(Client):
+                    def step(self, obs, action, **kwargs):
+                        observation = TargetObs(1)
+                        if field in observation.metadata:
+                            observation.metadata[field] = 0
+                        else:
+                            observation.arrays[field][0] += 1
+                        return observation
+                client = StaleClient()
+                with self.assertRaisesRegex(ValueError, message):
+                    run_case(client, case, TestPolicy(), RGB_HASH)
+                self.assertTrue(client.closed)
 
     def test_target50_rejects_corrupted_rgb_despite_matching_metadata(self):
         case = {"case_id":"target50-1", "command":"put it away", "match":
