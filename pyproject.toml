@@ -16,7 +16,9 @@ test = ["pytest>=7"]
 casahl = "casahl.cli:main"
 casahl-target50-probe = "casahl.target50_cli:main"
 casahl-target50-eval = "casahl.batch_eval:main"
+casahl-target50-parallel = "casahl.parallel_eval:main"
 casahl-target50-score = "casahl.score:main"
+casahl-simulators = "casahl.simulator_launcher:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
