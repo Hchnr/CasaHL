@@ -21,7 +21,9 @@ def run_episode(env, policy, seed, max_steps, trace=None):
     policy.reset(seed)
     start = time.monotonic()
     for step in range(max_steps):
+        policy_started = time.monotonic()
         action = policy.act(observation)
+        policy_seconds = time.monotonic() - policy_started
         if not env.action_space.contains(action):
             raise ValueError(f"policy returned action outside action_space at step {step}")
         observation, reward, terminated, truncated, info = env.step(action)
@@ -29,7 +31,9 @@ def run_episode(env, policy, seed, max_steps, trace=None):
             raise ValueError("environment did not provide info['success']")
         success = bool(info["success"])
         if trace is not None:
-            trace({"step": step + 1, "action": {k: v.tolist() for k, v in action.items()}, "reward": float(reward), "success": success, "terminated": bool(terminated), "truncated": bool(truncated)})
+            trace({"step": step + 1, "action": {k: v.tolist() for k, v in action.items()}, "reward": float(reward), "success": success, "terminated": bool(terminated), "truncated": bool(truncated),
+                   "policy_seconds": policy_seconds,
+                   "diagnostics": policy.diagnostics() if callable(getattr(policy, "diagnostics", None)) else None})
         if success or terminated or truncated:
             break
     return {"seed": seed, "steps": step + 1, "success": success,

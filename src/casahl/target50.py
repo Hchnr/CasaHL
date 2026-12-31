@@ -68,15 +68,19 @@ def run_case(client, case, policy, initial_rgb_sha256, max_steps=0, trace=None):
             # Only raw public arrays and task instruction are passed to the policy;
             # metadata includes success and other evaluation-only information.
             arrays = obs.arrays
+            policy_started = time.monotonic()
             action = np.asarray(policy.act({"rgb": arrays["history_rgb"][-1],
                                             "state16": arrays["state_history"][-1],
                                             "command": case["command"]}))
+            policy_seconds = time.monotonic() - policy_started
             if action.shape != (1, 12) or action.dtype not in (np.float32, np.float64) or not np.isfinite(action).all():
                 raise ValueError("policy must return one finite float Control12 command")
             if trace is not None:
                 trace({"step":step, "action":action[0].tolist(),
                        "stage":getattr(getattr(policy, "skill", None), "stage", None),
-                       "policy_error":getattr(policy, "error", None), "simulator_identity":simulator_identity}, arrays["history_rgb"][-1])
+                       "policy_error":getattr(policy, "error", None), "policy_seconds":policy_seconds,
+                       "diagnostics":policy.diagnostics() if callable(getattr(policy, "diagnostics", None)) else None,
+                       "simulator_identity":simulator_identity}, arrays["history_rgb"][-1])
             obs = client.step(obs, action, request_id=f"{request_id}-step-{step}", return_transitions=True)
             validate_observation(obs, case)
             if obs.metadata["step"] != step + 1 or not np.array_equal(obs.arrays["applied_actions"], action):

@@ -37,11 +37,26 @@ class CodePolicy:
         self.steps=0
         self.missing_steps=0
         self.gaps=[]
+        self._diagnostics={}
+
+    def diagnostics(self):
+        """Latest policy-side measurements, derived only from public input."""
+        return dict(self._diagnostics)
+
+    @staticmethod
+    def _detection(detection):
+        pixel = [float(x) for x in detection.pixel]
+        return {"position_base": detection.position.tolist(),
+                "pixel": pixel if np.isfinite(pixel).all() else None,
+                "support_points": int(detection.count), "score": float(detection.score)}
 
     def act(self, observation):
         state=np.asarray(observation['state16'],dtype=float)
         base,hand=state16_poses(state)
         self.steps += 1
+        self._diagnostics={"step": self.steps, "stage_before": self.skill.stage.value,
+                           "eef_position_base": hand.position.tolist(),
+                           "gripper_gap": abs(float(state[14]-state[15]))}
         if self.skill.stage in (Stage.DONE,Stage.FAILED):
             return self.controller.action(state,None,False)
         if self.object_position is None or self.target_position is None:
@@ -51,8 +66,13 @@ class CodePolicy:
                 self.target_world=base.transform(target.position)
                 self.object_position=obj.position.copy()
                 self.target_position=target.position.copy()
+                self.error=None
+                self.missing_steps=0
+                self._diagnostics.update(perception="accepted", object_detection=self._detection(obj),
+                                         target_detection=self._detection(target))
             except PerceptionError as exc:
                 self.error=str(exc)
+                self._diagnostics.update(perception="failed", perception_error=self.error)
                 self.missing_steps += 1
                 if self.missing_steps > 10:
                     self.skill._fail("perception_unavailable")
@@ -68,8 +88,12 @@ class CodePolicy:
                     self.target_position = target.position.copy()
                     self.object_world = base.transform(self.object_position)
                     self.target_world = base.transform(self.target_position)
-            except PerceptionError:
-                pass
+                    self._diagnostics.update(perception="updated", object_detection=self._detection(obj),
+                                             target_detection=self._detection(target))
+                else:
+                    self._diagnostics.update(perception="rejected_drift", object_detection=self._detection(obj))
+            except PerceptionError as exc:
+                self._diagnostics.update(perception="update_failed", perception_error=str(exc))
         gap=abs(float(state[14]-state[15]))
         self.gaps=(self.gaps+[gap])[-5:]
         gap_stable=len(self.gaps)==5 and max(self.gaps)-min(self.gaps)<.0015
@@ -93,6 +117,13 @@ class CodePolicy:
         rotation_error,_=cv2.Rodrigues(self.controller.desired_rotation @ hand.rotation.T)
         orientation_ready=np.linalg.norm(rotation_error)<.20
         result=self.skill.act(SceneState(hand.position,self.object_position,target_position,holding,orientation_ready))
+        self._diagnostics.update(object_position_base=self.object_position.tolist(),
+                                 target_position_base=self.target_position.tolist(),
+                                 grasp_offset_base=None if self.grasp_offset is None else self.grasp_offset.tolist(),
+                                 holding=holding, gap_stable=gap_stable,
+                                 orientation_error_rad=float(np.linalg.norm(rotation_error)),
+                                 goal_position_base=None if result.position is None else result.position.tolist(),
+                                 stage_after=self.skill.stage.value, reason=result.reason)
         if result.reason:
             self.error=result.reason
         return self.controller.action(state,result.position,result.gripper_closed)
