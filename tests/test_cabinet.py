@@ -27,6 +27,18 @@ def test_instruction_and_rejected_geometry():
     assert not cabinet.handles(np.zeros((2, 256, 256, 3)), False)
 
 
+def test_long_handles_and_side_from_partial_opening():
+    pts = kitchen([.03, -.04])
+    pts[pts[:, 0] < .46, 0] -= .06
+    pair = cabinet.handles(pts, True)
+    np.testing.assert_allclose(np.array(pair)[:, 0], .365)
+    panel = np.stack(np.meshgrid([.6], np.linspace(.12, .18, 20), np.linspace(.75, .83, 20)),
+                     axis=-1).reshape(-1, 3)
+    assert cabinet.opening_side(panel, [.89, 0., .65], -1) == 1
+    assert cabinet.opening_side(panel, [.89, .15, .65], -1) == -1
+    assert cabinet.opening_side(panel, [.60, 0., .65], -1) == -1
+
+
 @pytest.mark.parametrize('centers,height', [([.24], .88), ([.12, .03], .42), ([-.04, -.12], .87)])
 def test_pull_tracks_observed_handle(monkeypatch, centers, height):
     pts = kitchen(centers, height)
@@ -51,7 +63,9 @@ def test_pull_tracks_observed_handle(monkeypatch, centers, height):
             route.append(policy.stage.value)
         if policy.stage in (cabinet.Phase.FAILED, cabinet.Phase.DONE):
             break
-    assert route == ['align', 'approach', 'insert', 'grip', 'pull', 'release', 'retract']*len(centers) + ['done']
+    steps = ['align', 'approach', 'insert', 'grip', 'pull', 'release', 'retract',
+             'center', 'reach', 'sweep', 'return']
+    assert route == steps*len(centers) + ['done']
     policy.reset()
     assert not policy.diagnostics() and policy.origin is None and not policy.bars
 
@@ -62,3 +76,17 @@ def test_stops_on_missing_depth():
     action = policy.act(dict(command='Open the cabinet door', state16=state))
     assert policy.stage == cabinet.Phase.FAILED
     np.testing.assert_array_equal(action[0, 7:11], 0)
+
+
+def test_stops_base_when_panel_blocks_wrist(monkeypatch):
+    monkeypatch.setattr(cabinet, 'cloud', lambda depth: kitchen([-.2]))
+    policy = cabinet.CabinetPolicy()
+    state = np.array([0., 0., .7, 0., 0., 0., 1., .25, 0., .6, 1., 0., 0., 0., .02, -.02])
+    obs = dict(command='Open the cabinet door', depth=True, state16=state)
+    policy.act(obs)
+    policy._enter(cabinet.Phase.SWEEP)
+    state[8] = -.32
+    action = policy.act(obs)
+    assert policy.diagnostics()['target'][0] == pytest.approx(-.07)
+    assert action[0, 8] == 0.
+    assert policy.stage == cabinet.Phase.RETURN

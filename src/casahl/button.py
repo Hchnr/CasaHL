@@ -104,7 +104,7 @@ class ButtonPolicy:
     The start key is often a printed region flush with the panel. Search a
     bounded neighborhood of the lower function row, retracting between taps.
     """
-    def __init__(self, tilt=60., column=.24, row=.055, standoff=.60, open_hand=False, retreat=.19,
+    def __init__(self, tilt=60., column=.54, row=.05, standoff=.60, open_hand=False, retreat=.19,
                  pressure=.035):
         if not (30 <= tilt <= 90 and .1 <= column <= .75 and .01 <= row <= .18
                 and .40 <= standoff <= .70 and .06 <= retreat <= .23 and .01 <= pressure <= .06):
