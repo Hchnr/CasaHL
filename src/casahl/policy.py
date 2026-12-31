@@ -13,6 +13,9 @@ class Stage(str, Enum):
     DESCEND = "descend"
     GRASP = "grasp"
     LIFT = "lift"
+    RETRACT = "retract"
+    RAISE = "raise"
+    INSERT = "insert"
     TRANSPORT = "transport"
     PLACE = "place"
     RELEASE = "release"
@@ -36,6 +39,7 @@ class SceneState:
     target_position: np.ndarray | None
     holding: bool | None
     orientation_ready: bool = True
+    base_height: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -44,6 +48,7 @@ class Goal:
     gripper_closed: bool
     stage: Stage
     reason: str | None = None
+    torso: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -73,6 +78,10 @@ class PickPlacePolicy:
         self.retries = 0
         self.reason = None
         self._lift_height = None
+        self._upper = False
+        self._approach_x = None
+        self._release_position = None
+        self._insert_progress = []
 
     def _transition(self, stage):
         self.stage, self.stage_steps = stage, 0
@@ -87,11 +96,12 @@ class PickPlacePolicy:
             return Goal(None, False, self.stage, self.reason)
         eef = vector(state.end_effector, "end_effector")
         # Require current estimates throughout execution, including after release.
-        if state.object_position is None or state.target_position is None or (self.stage in (Stage.GRASP, Stage.LIFT, Stage.TRANSPORT, Stage.PLACE, Stage.RELEASE) and state.holding is None):
+        carrying = self.stage in (Stage.RETRACT, Stage.RAISE, Stage.INSERT, Stage.LIFT, Stage.TRANSPORT, Stage.PLACE)
+        if state.object_position is None or state.target_position is None or ((carrying or self.stage in (Stage.GRASP, Stage.RELEASE)) and state.holding is None):
             self.missing_steps += 1
             if self.missing_steps > self.config.max_missing_steps:
                 return self._fail("missing_observation")
-            return Goal(eef.copy(), self.stage in (Stage.GRASP, Stage.LIFT, Stage.TRANSPORT, Stage.PLACE), self.stage, "waiting_for_observation")
+            return Goal(eef.copy(), carrying or self.stage == Stage.GRASP, self.stage, "waiting_for_observation")
         self.missing_steps = 0
         obj = vector(state.object_position, "object_position")
         target = vector(state.target_position, "target_position")
@@ -105,6 +115,7 @@ class PickPlacePolicy:
         up = np.array([0., 0., self.config.clearance])
         near = lambda p: state.orientation_ready and np.linalg.norm(eef - p) <= self.config.position_tolerance
         stage = self.stage
+        torso = 0.0
         if stage == Stage.APPROACH:
             pos, closed = obj + up, False
             if near(pos): self._transition(Stage.DESCEND)
@@ -113,7 +124,15 @@ class PickPlacePolicy:
             if near(pos): self._transition(Stage.GRASP)
         elif stage == Stage.GRASP:
             pos, closed = obj, True
-            if state.holding: self._transition(Stage.LIFT)
+            if state.holding:
+                self._upper = target[2] - obj[2] > 2 * self.config.clearance + .05
+                if self._upper:
+                    # The overhead cabinet blocks a direct upward diagonal.
+                    # Retract under the lip, then lift the torso and arm outside it.
+                    self._approach_x = float(np.clip(target[0] - .4, .21, .25))
+                    self._torso_top = state.base_height + .33
+                    self._insert_z = float(np.clip(target[2] - .1, .68, .78))
+                self._transition(Stage.LIFT)
         elif stage == Stage.LIFT:
             if not state.holding: return self._fail("object_dropped")
             pos, closed = obj + up, True
@@ -123,7 +142,30 @@ class PickPlacePolicy:
             pos = np.array([eef[0], eef[1], self._lift_height])
             if eef[2] >= self._lift_height - self.config.position_tolerance:
                 self._lift_height = None
-                self._transition(Stage.TRANSPORT)
+                self._transition(Stage.RETRACT if self._upper else Stage.TRANSPORT)
+        elif stage in (Stage.RETRACT, Stage.RAISE, Stage.INSERT):
+            if not state.holding: return self._fail("object_dropped")
+            closed = True
+            lateral = float(np.clip(target[1], -.15, .15))
+            if stage == Stage.RETRACT:
+                pos = np.array([self._approach_x, eef[1], eef[2]])
+                if eef[0] <= pos[0] + self.config.position_tolerance:
+                    self._transition(Stage.RAISE)
+            elif stage == Stage.RAISE:
+                torso = float(np.clip((self._torso_top - state.base_height) / .05, 0., .5))
+                pos = np.array([self._approach_x + .06, lateral, self._insert_z])
+                if near(pos) and self._torso_top - state.base_height < .025:
+                    self._transition(Stage.INSERT)
+            else:
+                pos = np.array([np.clip(target[0], .50, .71), lateral, self._insert_z])
+                # A vertical grasp may reach the cabinet frame before its depth
+                # target. Detect the reach limit from the measured hand motion.
+                self._insert_progress = (self._insert_progress + [float(eef[0])])[-12:]
+                stalled = (self.stage_steps >= 35 and np.ptp(self._insert_progress) < .005
+                           and eef[0] > self._approach_x + .08 and eef[2] > target[2])
+                if near(pos) or stalled:
+                    self._release_position = eef.copy()
+                    self._transition(Stage.RELEASE)
         elif stage == Stage.TRANSPORT:
             if not state.holding: return self._fail("object_dropped")
             pos, closed = target + up, True
@@ -133,9 +175,12 @@ class PickPlacePolicy:
             pos, closed = target, True
             if near(pos): self._transition(Stage.RELEASE)
         elif stage == Stage.RELEASE:
-            pos, closed = target, False
+            pos, closed = self._release_position if self._upper else target, False
             if not state.holding: self._transition(Stage.RETREAT)
         else:
             pos, closed = target + up, False
+            if self._upper:
+                pos = self._release_position.copy()
+                pos[0] = self._approach_x
             if near(pos): self._transition(Stage.DONE)
-        return Goal(pos.copy(), closed, stage)
+        return Goal(pos.copy(), closed, stage, torso=torso)
