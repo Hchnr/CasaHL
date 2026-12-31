@@ -33,7 +33,7 @@ class PolicyTests(unittest.TestCase):
                                      (0, .10, True, False), (0, .05, False, False)):
             with self.subTest(dx=dx, dz=dz, ready=ready):
                 policy = PickPlacePolicy()
-                policy.act(SceneState(obj + [0, 0, .12], obj, target, False))
+                policy.act(SceneState(obj + [0, 0, .045], obj, target, False))
                 eef = obj + [dx, 0, dz]
                 contact = SceneState(eef, obj, target, False, ready)
                 for _ in range(9):

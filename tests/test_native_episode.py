@@ -72,3 +72,14 @@ def test_full_horizon_continues_after_policy_reports_failure(tmp_path, monkeypat
     assert result['step'] == 3 and result['full_horizon']
     assert result['observation_mode'] == 'rgb' and result['task'] == 'OpenDrawer'
     assert env.step.call_count == 3
+
+
+def test_native_sensor_adapter_ignores_nonpublic_observations():
+    keys = ('base_pos', 'base_quat', 'base_to_eef_pos', 'base_to_eef_quat', 'gripper_qpos')
+    state = np.arange(16, dtype=float)
+    obs = dict(zip(('robot0_' + k for k in keys), np.split(state, [3, 7, 10, 14])))
+    obs['object-state'] = np.full(100, np.nan)
+    np.testing.assert_array_equal(native_episode.public_state(obs), state)
+    obs['robot0_gripper_qpos'] = np.ones(3)
+    with pytest.raises(ValueError):
+        native_episode.public_state(obs)

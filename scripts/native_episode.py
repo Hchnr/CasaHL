@@ -12,6 +12,15 @@ from casahl.kitchen import KitchenPolicy
 from casahl.target50 import CAMERAS
 
 
+def public_state(obs):
+    """Encode only the five public PandaOmron proprioception fields."""
+    fields = ('base_pos', 'base_quat', 'base_to_eef_pos', 'base_to_eef_quat', 'gripper_qpos')
+    parts = [np.asarray(obs['robot0_' + name], dtype=float) for name in fields]
+    if [p.shape for p in parts] != [(3,), (4,), (3,), (4,), (2,)]:
+        raise ValueError('expected PandaOmron State16 sensor dimensions')
+    return np.concatenate(parts)
+
+
 def run_episode(output, node, seed, split, max_steps, create_env, source_state,
                 task='PickPlaceCounterToCabinet', observation_mode='rgb',
                 full_horizon=False, record_every=0, pretrain50=None):
@@ -95,10 +104,8 @@ def main(argv=None):
         parser.error('max-steps must be positive and seed and node must be nonnegative')
 
     from robocasa.utils.env_utils import create_env
-    from cosmos_framework.data.generator.action.robocasa_state import source_state_from_observation
-
     cv2.setNumThreads(1)
-    result = run_episode(**vars(args), create_env=create_env, source_state=source_state_from_observation)
+    result = run_episode(**vars(args), create_env=create_env, source_state=public_state)
     print(json.dumps(result))
 
 
