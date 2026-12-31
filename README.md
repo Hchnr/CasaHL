@@ -19,15 +19,17 @@ To additionally run the actual reference SDK against a local fake HTTP simulator
 
 ```sh
 CASAHL_TEST_SDK=/path/to/robocasa_env_client.zip python -m unittest discover -s tests -v
+# Optional: requires robosuite / MuJoCo, but no RoboCasa kitchen assets.
+CASAHL_TEST_ROBOSUITE=1 MUJOCO_GL=egl python -m unittest discover -s tests -v
 ```
 
-Tests cover robot-frame transforms, synthetic stereo reconstruction, Control12 limits, skill progression in a kinematic fixture, public-observation boundaries, failed perception, result identity and scoring. The SDK integration checks wire serialization, episode lifecycle and scoring; its fake simulator is not a physics validation. The first visual development check used the public RGB and robot state from `target50-009-00`; this case is excluded from default held-out evaluation and scoring. No simulator object positions or success signal from that case were used as policy inputs.
+Tests cover robot-frame transforms, synthetic stereo reconstruction, Control12 limits, skill progression in a kinematic fixture, public-observation boundaries, failed perception, result identity and scoring. The SDK integration checks wire serialization, episode lifecycle and scoring; its fake simulator is not a physics validation. The optional robosuite `Lift` test uses a real PandaOmron physics environment to check end-effector translation direction, base-height stability and gripper opening/closing; it maps the installed controller's actual action slots and does not validate a RoboCasa kitchen task. The first visual development check used the public RGB and robot state from `target50-009-00`; this case is excluded from default held-out evaluation and scoring. No simulator object positions or success signal from that case were used as policy inputs.
 
 ## Observation and control assumptions
 
 - Reference Target50 service: camera order left / wrist / right, upright uint8 RGB at 256×256, and finite native State16 at 20 Hz. Local Gym maps its public camera and robot state fields to that interface.
 - Stereo calibration uses RoboCasa's default, **non-randomized** PandaOmron left/right cameras (60° vertical field of view), mounted on the mobile-base support. An image correspondence check rejects obviously inconsistent calibration, but does not prove metric accuracy. A different camera setup needs an explicit calibrated rig and validation.
-- The native controller is PandaOmron `OSC_POSE`, base-frame delta input with configured translation/rotation output ranges 0.05 m / 0.5 rad per unit input. Control12 uses gripper -1/+1 and achieved-goal mode -1. This mapping follows the reference controller configuration; real step response, grasp geometry and collision behaviour are not yet verified.
+- The native controller is PandaOmron `OSC_POSE`, base-frame delta input with configured translation/rotation output ranges 0.05 m / 0.5 rad per unit input. Control12 uses gripper -1/+1 and achieved-goal mode -1. The reference service's gripper and torso slots are checked before execution; recent robosuite versions can place them in a different order, which the local Gym wrapper handles. Translation and gripper response have been checked in a simplified robosuite physics environment; RoboCasa grasp geometry and collision behaviour are not yet verified.
 - Object selection uses color cues when available and otherwise searches compact foreground candidates; an elevated wood-colored stereo region is used as a cabinet placement estimate. These cues are general image/geometry rules, not a guarantee of semantic recognition or a verified cabinet floor. The skill replans position from observations, tracks estimated geometry as the base pose changes, and has bounded timeouts and a failed-perception stop.
 
 ## Direct RoboCasa Gym run

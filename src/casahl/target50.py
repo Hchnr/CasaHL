@@ -28,6 +28,9 @@ def validate_observation(observation, case, initial_rgb_sha256=None):
                            ("control_frequency_hz", 20), ("success_check_interval", 1)):
         if meta.get(name) != expected:
             raise ValueError(f"unexpected {name}: {meta.get(name)!r}; expected {expected!r}")
+    expected_parts={"right":[0,6], "right_gripper":[6,7], "base":[7,10], "torso":[10,11]}
+    if meta.get("native_action_parts") != expected_parts:
+        raise ValueError("native Control12 action slots do not match the reference controller")
     if not 0 <= meta["step"] <= meta["horizon"]:
         raise ValueError("invalid step")
     rgb = arrays["history_rgb"][-1]

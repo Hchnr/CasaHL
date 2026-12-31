@@ -35,7 +35,7 @@ class SDKIntegrationTests(unittest.TestCase):
                 step=type(self).step
                 meta={'environment_id':'world','case_id':'target50-test','task_name':'PickPlaceCounterToCabinet',
                       'horizon':3,'camera_names':cameras,'control_frequency_hz':20,'success_check_interval':1,
-                      'step':step,'episode':1,'initial_state_verified':True,'rgb_sha256':rgb_hash,
+                      'step':step,'episode':1,'native_action_parts':{'right':[0,6], 'right_gripper':[6,7], 'base':[7,10], 'torso':[10,11]},'initial_state_verified':True,'rgb_sha256':rgb_hash,
                       'success':False,'terminated':False,'truncated':step>=3}
                 arrays={'history_rgb':rgb,'state_history':state[None,:],'history_steps':np.array([step])}
                 if action is not None: arrays['applied_actions']=action
