@@ -30,6 +30,37 @@ def atomic_json(path, data):
     os.replace(tmp,path)
 
 
+def load_baseline(directory, case):
+    """Read a verified RGB receipt or the reference frozen public RGB snapshot."""
+    directory=Path(directory)
+    metadata_path=directory/'initial_metadata.json'
+    if metadata_path.is_file():
+        data=metadata_path.read_bytes()
+        baseline=json.loads(data)
+        if baseline.get('initial_state_verified') is not True or not baseline.get('rgb_sha256'):
+            raise ValueError('baseline lacks verified initial state or RGB hashes')
+        return baseline['rgb_sha256'], hashlib.sha256(data).hexdigest()
+    scene_path=directory/'scene.json'
+    image_path=directory/'observation.npz'
+    scene_bytes=scene_path.read_bytes()
+    scene_hash=hashlib.sha256(scene_bytes).hexdigest()
+    if scene_hash != case['match'].get('scene_sha256'):
+        raise ValueError('frozen scene hash does not match manifest')
+    scene=json.loads(scene_bytes)
+    if scene.get('case_id') != case['case_id']:
+        raise ValueError('frozen scene has wrong case id')
+    image_hash=hashlib.sha256(image_path.read_bytes()).hexdigest()
+    if image_hash != scene.get('snapshot_sha256',{}).get('observation.npz'):
+        raise ValueError('frozen RGB snapshot hash does not match scene')
+    with np.load(image_path,allow_pickle=False) as source:
+        images=np.stack([source[name] for name in ('robot0_agentview_left','robot0_eye_in_hand','robot0_agentview_right')])
+    if images.shape != (3,256,256,3) or images.dtype != np.uint8:
+        raise ValueError('frozen RGB snapshot has unexpected shape or dtype')
+    rgb_hash=hashlib.sha256(np.ascontiguousarray(images).tobytes()).hexdigest()
+    identity=hashlib.sha256((scene_hash+image_hash).encode()).hexdigest()
+    return rgb_hash,identity
+
+
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--sdk-zip',type=Path,required=True)
@@ -84,9 +115,7 @@ def main(argv=None):
         directory.mkdir(parents=True,exist_ok=True)
         summary_path=directory/'summary.json'
         case_digest=hashlib.sha256(json.dumps(case,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
-        baseline_path=args.baseline_cases/case_id/'initial_metadata.json'
-        baseline_bytes=baseline_path.read_bytes()
-        baseline_sha=hashlib.sha256(baseline_bytes).hexdigest()
+        baseline_rgb,baseline_sha=load_baseline(args.baseline_cases/case_id,case)
         identity={'case_id':case_id,'policy_sha256':policy_id,'manifest_sha256':manifest_sha,'case_sha256':case_digest,
                   'baseline_sha256':baseline_sha,'sdk_sha256':sdk_sha,'runner_sha256':runner_id,'runtime_versions':runtime_versions,
                   'evaluation_label':label,'max_control_steps':args.max_control_steps}
@@ -108,9 +137,6 @@ def main(argv=None):
         summary={**identity,'task':args.task,'suite':case['match']['suite'],'status':'started'}
         video=None
         try:
-            baseline=json.loads(baseline_bytes)
-            if baseline.get('initial_state_verified') is not True or not baseline.get('rgb_sha256'):
-                raise ValueError('baseline lacks verified initial state or RGB hashes')
             if args.record_video:
                 video=cv2.VideoWriter(str(directory/'left.mp4'),cv2.VideoWriter_fourcc(*'mp4v'),20,(256,256))
                 if not video.isOpened(): raise RuntimeError('cannot initialize video writer')
@@ -118,7 +144,7 @@ def main(argv=None):
                 def trace(row,rgb):
                     trace_file.write(json.dumps(row,allow_nan=False)+'\n')
                     if video is not None: video.write(cv2.cvtColor(rgb[0],cv2.COLOR_RGB2BGR))
-                result=run_case(client,case,CodePolicy(),baseline['rgb_sha256'],args.max_control_steps,trace)
+                result=run_case(client,case,CodePolicy(),baseline_rgb,args.max_control_steps,trace)
             summary.update(result)
         except Exception as exc:
             failures+=1

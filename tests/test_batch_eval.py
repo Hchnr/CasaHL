@@ -4,9 +4,28 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import numpy as np
+
+from casahl.batch_eval import load_baseline
 from casahl.score import score
 
 class ScoringTests(unittest.TestCase):
+    def test_canonical_rgb_baseline_checks_file_hashes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            image=np.zeros((256,256,3),np.uint8)
+            np.savez(root/'observation.npz', robot0_agentview_left=image,
+                     robot0_eye_in_hand=image,robot0_agentview_right=image)
+            digest=hashlib.sha256((root/'observation.npz').read_bytes()).hexdigest()
+            scene={'case_id':'target50-test','snapshot_sha256':{'observation.npz':digest}}
+            (root/'scene.json').write_text(json.dumps(scene))
+            case={'case_id':'target50-test','match':{'scene_sha256':hashlib.sha256((root/'scene.json').read_bytes()).hexdigest()}}
+            rgb,identity=load_baseline(root,case)
+            self.assertEqual(rgb,hashlib.sha256(np.stack([image]*3).tobytes()).hexdigest())
+            self.assertEqual(len(identity),64)
+            (root/'observation.npz').write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError,'snapshot hash'):load_baseline(root,case)
+
     def test_score_requires_complete_matching_identity(self):
         cases={'target50-001-00':{'case_id':'target50-001-00','match':{'task_name':'task','official_horizon':10}},
                'target50-001-01':{'case_id':'target50-001-01','match':{'task_name':'task','official_horizon':10}}}

@@ -46,7 +46,7 @@ Each invocation requires a new output directory. `summary.json` records versions
 
 ## Frozen Target50 evaluation
 
-The batch harness uses the reference SDK and frozen case manifest, following the `innata-framework-inference` evaluation protocol. You need a running compatible simulator service, its token file and SDK zip, the frozen case manifest, and a directory containing `<case-id>/initial_metadata.json` with verified RGB hashes. The harness verifies task/case, camera order, 20 Hz, official horizon, synchronized RGB/State16, per-step success checks, frozen initial state and strict RGB hashes. It executes one action per control step until the official episode ends, and keeps the simulator success signal outside the policy.
+The batch harness uses the reference SDK and frozen case manifest, following the `innata-framework-inference` evaluation protocol. You need a running compatible simulator service, its token file and SDK zip, the frozen case manifest, and a baseline directory containing either `<case-id>/initial_metadata.json` with verified RGB hashes or the reference frozen `<case-id>/scene.json` and `observation.npz` files. For the latter, the scene and snapshot file hashes are checked against the manifest and scene metadata before deriving the RGB hash. The harness verifies task/case, camera order, 20 Hz, official horizon, synchronized RGB/State16, per-step success checks, frozen initial state and strict RGB hashes. It executes one action per control step until the official episode ends, and keeps the simulator success signal outside the policy.
 
 First perform a bounded development smoke test. It produces a **partial diagnostic**, not a benchmark score:
 
