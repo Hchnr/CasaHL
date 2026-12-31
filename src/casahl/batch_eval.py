@@ -29,7 +29,7 @@ def policy_fingerprint():
     source = Path(__file__).parent
     return fingerprint(source / name for name in (
         'agent.py', 'controller.py', 'geometry.py', 'perception.py', 'policy.py', 'depth.py',
-        'kitchen.py', 'closing.py', 'drawer.py', 'cabinet.py', 'rack.py', 'button.py', 'fridge.py'))
+        'kitchen.py', 'closing.py', 'drawer.py', 'faucet.py', 'plating.py', 'cabinet.py', 'rack.py', 'button.py', 'fridge.py'))
 
 
 def atomic_json(path, data):

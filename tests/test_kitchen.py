@@ -13,6 +13,11 @@ def obs(command):
     ('Open the right drawer.', 'DrawerPolicy'),
     ('Shut the door of the toaster oven.', 'ClosingPolicy'),
     ('Close the fridge.', 'FridgePolicy'),
+    ('Turn on the microwave.', 'ButtonPolicy'),
+    ('Open both cabinet doors.', 'CabinetPolicy'),
+    ('Slide the top rack of the dishwasher out.', 'RackPolicy'),
+    ('Turn on the sink faucet.', 'FaucetPolicy'),
+    ('Place the toasted item on a plate.', 'PlatingPolicy'),
     ('Put the apple into the cupboard.', 'CodePolicy'),
 ])
 def test_route_by_instruction_and_reset(command, controller):
