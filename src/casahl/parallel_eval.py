@@ -1,4 +1,4 @@
-"""Run one frozen evaluation shard per already-running simulator service."""
+"""Run frozen evaluation shards on already-running simulator services."""
 import argparse
 import json
 import os
@@ -46,7 +46,8 @@ def read_services(path):
 def build_workers(args):
     """Build argument vectors without shell interpretation or token contents."""
     workers = []
-    for offset, (url, token_file) in enumerate(args.service):
+    for offset in range(args.local_shards):
+        url, token_file = args.service[offset % len(args.service)]
         shard = args.first_shard + offset
         command = [sys.executable, '-m', 'casahl.batch_eval',
                    '--sdk-zip', str(args.sdk_zip), '--cases', str(args.cases),
@@ -134,9 +135,13 @@ def main(argv=None):
     parser.add_argument('--output', type=Path, required=True, help='shared results directory')
     parser.add_argument('--num-shards', type=int, required=True, help='total across all nodes')
     parser.add_argument('--first-shard', type=int, required=True, help='first shard index on this node')
+    parser.add_argument('--workers-per-service', type=int, default=1,
+                        help='maximum concurrent workers for each service (default: 1)')
+    parser.add_argument('--local-shards', type=int,
+                        help='number of consecutive shards on this node (default: available capacity or remaining shards)')
     services = parser.add_mutually_exclusive_group(required=True)
     services.add_argument('--service', action='append', nargs=2, metavar=('URL', 'TOKEN_FILE'),
-                          help='existing simulator endpoint and token file; repeat once per worker')
+                          help='existing simulator endpoint and token file; repeat once per service')
     services.add_argument('--services-file', type=Path, help='node-local simulator services JSON')
     parser.add_argument('--case', action='append', default=[])
     parser.add_argument('--max-control-steps', type=int, default=0)
@@ -150,9 +155,15 @@ def main(argv=None):
             args.service = read_services(args.services_file)
         except (OSError, ValueError) as exc:
             parser.error(f'invalid services file: {exc}')
-    if (args.num_shards < 1 or args.first_shard < 0 or
-            args.first_shard + len(args.service) > args.num_shards or args.max_control_steps < 0):
-        parser.error('invalid shard range or max-control-steps')
+    if (args.num_shards < 1 or not 0 <= args.first_shard < args.num_shards or
+            args.max_control_steps < 0 or args.workers_per_service < 1):
+        parser.error('invalid shard range, workers-per-service or max-control-steps')
+    capacity = len(args.service) * args.workers_per_service
+    if args.local_shards is None:
+        args.local_shards = min(capacity, args.num_shards - args.first_shard)
+    if (args.local_shards < 1 or args.local_shards > capacity or
+            args.first_shard + args.local_shards > args.num_shards):
+        parser.error('local-shards exceeds service capacity or global shard range')
     endpoints = []
     urls = [url for url, _ in args.service]
     for url in urls:
@@ -165,7 +176,7 @@ def main(argv=None):
             parser.error('service URL has invalid port')
         endpoints.append((parsed.scheme, parsed.hostname.lower(), port, parsed.path.rstrip('/')))
     if len(set(endpoints)) != len(endpoints):
-        parser.error('each worker needs a distinct simulator service URL')
+        parser.error('each service needs a distinct simulator service URL; use --workers-per-service for concurrency')
     for path in (args.sdk_zip, args.cases):
         if not path.is_file():
             parser.error(f'file does not exist: {path}')
@@ -176,7 +187,9 @@ def main(argv=None):
             if not Path(token).is_file():
                 parser.error(f'token file does not exist: {token}')
     run_dir, summary = run_workers(build_workers(args), args.output)
-    print(json.dumps({'log_directory': str(run_dir), **summary}), flush=True)
+    print(json.dumps({'log_directory': str(run_dir), 'first_shard': args.first_shard,
+                      'local_shards': args.local_shards, 'num_shards': args.num_shards,
+                      'workers_per_service': args.workers_per_service, **summary}), flush=True)
     if summary['failed_shards']:
         raise SystemExit('one or more shards failed; inspect their logs and retry with --resume')
 

@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 import zipfile
 
 from casahl.parallel_eval import main, read_services
@@ -152,6 +153,55 @@ class Client:
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             main(self.common + ['--first-shard', '0', '--services-file', str(manifest),
                                 '--service', 'http://localhost:1', 'token'])
+
+    def test_two_nodes_49_cases_round_robin_with_unequal_allocations(self):
+        case_ids = [f'target50-001-{i:02d}' for i in range(49)]
+        self.cases.write_text(json.dumps({'cases': [
+            {'case_id': case_id, 'match': {'task_name': 'PickPlaceCounterToCabinet'}}
+            for case_id in case_ids]}))
+        arguments = self.common.copy()
+        arguments[arguments.index('--num-shards') + 1] = '49'
+        all_shards, assigned_cases = set(), set()
+        for first, count in ((0, 25), (25, 24)):
+            entries = []
+            for slot in range(8):
+                entries.extend(['--service', f'http://localhost:{1000 + slot}', f'token{slot}'])
+            args = arguments + ['--first-shard', str(first), '--workers-per-service', '4',
+                                '--local-shards', str(count), *entries]
+            captured = []
+            def fake_run(workers, output):
+                captured.extend(workers)
+                return self.root, {'workers': [], 'failed_shards': []}
+            with mock.patch('casahl.parallel_eval.run_workers', side_effect=fake_run), contextlib.redirect_stdout(io.StringIO()):
+                main(args)
+            self.assertEqual(len(captured), count)
+            for offset, (shard, command) in enumerate(captured):
+                self.assertEqual(shard, first + offset)
+                self.assertNotIn(shard, all_shards)
+                all_shards.add(shard)
+                self.assertEqual(command[command.index('--shard-index') + 1], str(shard))
+                self.assertEqual(command[command.index('--env-url') + 1], f'http://localhost:{1000 + offset % 8}')
+                self.assertEqual(command[command.index('--token-file') + 1], f'token{offset % 8}')
+                selected = set(case_ids[shard::49])
+                self.assertTrue(selected.isdisjoint(assigned_cases))
+                assigned_cases.update(selected)
+        self.assertEqual(all_shards, set(range(49)))
+        self.assertEqual(assigned_cases, set(case_ids))
+
+    def test_shared_service_tail_and_invalid_capacity(self):
+        services = ['--service', 'http://localhost:1000', 'a',
+                    '--service', 'http://localhost:1001', 'b']
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            main(self.common + ['--first-shard', '1', '--workers-per-service', '2', *services])
+        report = json.loads(output.getvalue())
+        self.assertEqual([worker['shard'] for worker in report['workers']], [1, 2, 3])
+        self.assertEqual(report['local_shards'], 3)
+        for extra in (['--workers-per-service', '0'],
+                      ['--workers-per-service', '1', '--local-shards', '3'],
+                      ['--workers-per-service', '2', '--local-shards', '4']):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                main(self.common + ['--first-shard', '1', *extra, *services])
 
 
 if __name__ == '__main__':
