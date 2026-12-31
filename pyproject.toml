@@ -14,6 +14,7 @@ test = ["pytest>=7"]
 
 [project.scripts]
 casahl = "casahl.cli:main"
+casahl-target50-probe = "casahl.target50_cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
