@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 
 from casahl import batch_eval
-from casahl.agent import CodePolicy
+from casahl.kitchen import KitchenPolicy
 from casahl.target50 import CAMERAS
 
 
@@ -42,7 +42,7 @@ def run_episode(output, node, seed, split, max_steps, create_env, source_state,
         expected = {'right': [0, 6], 'right_gripper': [6, 7], 'base': [7, 10], 'torso': [10, 11]}
         if {k: list(v) for k, v in slots.items()} != expected:
             raise ValueError('unexpected native Control12 action slots')
-        policy = CodePolicy()
+        policy = KitchenPolicy()
         with (directory / 'trace.jsonl').open('x') as trace:
             start = time.monotonic()
             for step in range(1, max_steps + 1):
