@@ -50,6 +50,33 @@ def test_development_subset_reports_task_mean_and_partial_coverage(catalog):
     assert result['suites']['composite_seen']['observed_task_mean'] is None
 
 
+def test_paired_comparison_reports_gains_and_regressions_without_new_tasks(catalog):
+    first, second, added, *_ = catalog
+    baseline = [episode(catalog, first, 0), episode(catalog, first, 1, True),
+                episode(catalog, second, 0)]
+    current = [dict(r, success=not r['success'], step=catalog[r['task']].horizon)
+               for r in reversed(baseline)]
+    current.append(episode(catalog, added, 1))
+    result = benchmark.compare_rounds(baseline, current, catalog)
+    assert result['totals'] == dict(previous=1, current=2, episodes=3, gained=2, lost=1)
+    assert result['added_tasks'] == [added]
+    assert result['task_means'] == dict(previous=.25, current=.75)
+    assert result['change'] == .5
+    assert result['tasks'][first]['lost'] == 1
+
+
+@pytest.mark.parametrize('change', [
+    {'seed': 99}, {'protocol': 'pretrain50'}, {'observation_mode': 'rgbd'},
+    {'full_horizon': False}, {'step': 100}, {'max_steps': 700},
+])
+def test_paired_comparison_rejects_incompatible_records(catalog, change):
+    baseline = episode(catalog, next(iter(catalog)), 1)
+    with pytest.raises(ValueError):
+        benchmark.compare_rounds([baseline], [baseline | change], catalog)
+    with pytest.raises(ValueError, match='missing task'):
+        benchmark.compare_rounds([baseline], [episode(catalog, list(catalog)[1], 1)], catalog)
+
+
 def test_early_failure_or_different_limit_disqualifies_full_score(catalog):
     first = next(iter(catalog))
     rows = [episode(catalog, first, seed) for seed in range(50)]

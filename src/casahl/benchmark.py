@@ -142,13 +142,63 @@ def summarize(rows, catalog):
                 overall=_aggregate(tasks.values()), suites=suites, tasks=tasks)
 
 
+def compare_rounds(previous, current, catalog):
+    """Compare a complete baseline subset to the same tasks and seeds in a later round.
+
+    These are paired seed requests. Kitchen randomization may still produce
+    small scene differences, so do not infer identical initial observations.
+    """
+    previous, current = list(previous), list(current)
+    before, after = (summarize(rows, catalog) for rows in (previous, current))
+    for key in ('protocol', 'protocol_sha256', 'observation_mode'):
+        if before[key] != after[key]:
+            raise ValueError(f'incompatible {key} across rounds')
+    if before['protocol'] == 'pretrain50' and not before['protocol_sha256']:
+        raise ValueError('missing fixed-kitchen metadata')
+
+    def outcomes(rows):
+        result = defaultdict(dict)
+        for row in rows:
+            task = row['task']
+            horizon = catalog[task].horizon
+            if (row.get('full_horizon') is not True or row['max_steps'] != horizon
+                    or not row['success'] and row['step'] != horizon):
+                raise ValueError('paired comparison requires full-horizon evaluation')
+            result[task][row['seed']] = row['success']
+        return result
+
+    old, new = outcomes(previous), outcomes(current)
+    paired = {}
+    for task in sorted(old):
+        a, b = old[task], new.get(task, {})
+        if a.keys() != b.keys():
+            raise ValueError(f'missing task or different seeds for {task}')
+        paired[task] = dict(
+            episodes=len(a), previous=sum(a.values()), current=sum(b.values()),
+            gained=sum(b[s] and not a[s] for s in a),
+            lost=sum(a[s] and not b[s] for s in a),
+        )
+    totals = {key: sum(t[key] for t in paired.values())
+              for key in ('episodes', 'previous', 'current', 'gained', 'lost')}
+    means = {key: fmean(t[key] / t['episodes'] for t in paired.values())
+             for key in ('previous', 'current')}
+    return dict(previous_policy_sha256=before['policy_sha256'], totals=totals,
+                task_means=means, change=means['current'] - means['previous'],
+                added_tasks=sorted(new.keys() - old.keys()), tasks=paired)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('roots', nargs='+', type=Path, help='directories from a single round')
     parser.add_argument('--cases', type=Path, help='Target50 manifest for task metadata only')
     parser.add_argument('--task', help='supply the task for legacy single-task recordings')
+    parser.add_argument('--compare', type=Path, help='baseline directory with matched full-horizon episodes')
     args = parser.parse_args(argv)
-    report = summarize(read_native(args.roots, args.task), task_catalog(args.cases))
+    catalog = task_catalog(args.cases)
+    rows = list(read_native(args.roots, args.task))
+    report = summarize(rows, catalog)
+    if args.compare:
+        report['comparison'] = compare_rounds(read_native([args.compare], args.task), rows, catalog)
     print(json.dumps(report, indent=2, allow_nan=False))
 
 

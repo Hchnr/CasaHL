@@ -37,21 +37,24 @@ Tests cover robot-frame transforms, synthetic stereo reconstruction, Control12 l
 
 Use RoboCasa 1.0.1, robosuite 1.5.2, MuJoCo 3.3.1 and the kitchen assets in an EGL-capable Python environment with CasaHL installed. Run from the repository root. The native adapter extracts only the public instruction, upright camera frames and proprioception. In RGB-D mode it converts the three camera depth buffers to metres with robosuite's depth utility. The controller never sees the simulator handle. The SDK and the older inference framework are optional for native runs.
 
-The following Bash example evaluates the initial seven-task development subset on two nodes. Set `RANK` to 0 and 1 on the respective nodes and use the same new shared output path on both. Each worker runs a separate environment. Adjust worker counts to available CPUs, host memory and asset bandwidth. The launcher waits for its child processes and returns an error if any fail.
+The following Bash example evaluates the twelve-task development subset on two nodes. Set `RANK` to 0 and 1 on the respective nodes and use the same new shared output path on both. Each worker runs a separate environment. Adjust worker counts to available CPUs, host memory and asset bandwidth. The launcher waits for its child processes and returns an error if any fail.
 
 ```bash
 tasks=(PickPlaceCounterToCabinet OpenDrawer CloseToasterOvenDoor CloseFridge
-       OpenCabinet TurnOnMicrowave SlideDishwasherRack)
+       OpenCabinet TurnOnMicrowave SlideDishwasherRack PickPlaceToasterToCounter
+       TurnOnSinkFaucet TurnOnElectricKettle TurnOffStove OpenStandMixerHead)
 selection=()
 for task in "${tasks[@]}"; do selection+=(--task "$task"); done
 python scripts/native_batch.py --output "$RUN" --nodes 2 --rank "$RANK" \
-  --gpu-count 8 --workers-per-gpu 14 --observation-mode rgbd \
+  --gpu-count 8 --workers-per-gpu 16 --observation-mode rgbd \
   --seeds 49000 49049 "${selection[@]}"
 # Once both nodes have exited successfully
 python -m casahl.benchmark "$RUN" > "$RUN/report.json"
 ```
 
-Add `--task PickPlaceToasterToCounter --task TurnOnSinkFaucet` to include two more experimental skills. Use `--dry-run` to inspect assignments, or `--dev-steps N` for short rollouts that stop on policy termination. Omit `--dev-steps` for evaluation to use each task's own horizon and check for success after every step. Pass `--cases "$CASA_CASES"` to both commands to read the task metadata from the manifest instead of the RoboCasa registry.
+Use `--dry-run` to inspect assignments, or `--dev-steps N` for short rollouts that stop on policy termination. Omit `--dev-steps` for evaluation to use each task's own horizon and check for success after every step. Pass `--cases "$CASA_CASES"` to both commands to read task metadata from the manifest instead of the RoboCasa registry.
+
+Use `python -m casahl.benchmark "$RUN" --compare "$BASELINE"` to compare two full-horizon runs. All baseline tasks must be present with the same seeds, protocol and observation mode. The comparison reports newly successful and newly failed episodes, changes in the mean of per-task success rates, and additional tasks excluded from that change. A matching seed alone does not guarantee identical initial pixels.
 
 The [RoboCasa benchmark](https://robocasa.ai/docs/build/html/benchmarking/benchmarking_overview.html) samples 50 scenarios per task. For a frozen full evaluation, replace the task selection with `--all-tasks` and reserve a fresh range of 50 seeds. For the separate [fixed-kitchen comparison](https://github.com/HexaFuture/HexaShell/blob/main/hexashell/benches/robocasa/protocol.py), supply a local copy of that protocol as `--pretrain50 "$PROTOCOL"`. Its two literal metadata tables are parsed without executing the file. Seeds 0–9 are for development and 10–19 for validation. Reserve 20–49 for the frozen test. Camera resolution here is 256×256. Differences in observations and the historical use of target kitchens must be considered when interpreting a leaderboard comparison.
 
