@@ -1,6 +1,8 @@
 """Run one frozen evaluation shard per already-running simulator service."""
 import argparse
 import json
+import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -70,18 +72,38 @@ def run_workers(workers, output):
     log_root.mkdir(parents=True, exist_ok=True)
     run_dir = Path(tempfile.mkdtemp(prefix='run-', dir=log_root))
     processes = []
+    stopping = False
+
+    def request_stop(_signum, _frame):
+        # Finish registering any subprocess being spawned before tearing down.
+        nonlocal stopping
+        stopping = True
+
+    previous = signal.signal(signal.SIGTERM, request_stop)
+    # Keep OpenCV and BLAS from creating a host-sized thread pool per shard.
+    environment = dict(os.environ, OPENCV_FOR_THREADS_NUM='1', OPENBLAS_NUM_THREADS='1',
+                       OMP_NUM_THREADS='1', MKL_NUM_THREADS='1')
     try:
         for shard, command in workers:
+            if stopping:
+                raise SystemExit(128 + signal.SIGTERM)
             log = (run_dir / f'shard-{shard:04d}.log').open('x')
             try:
-                process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
+                process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=environment)
             except BaseException:
                 log.close()
                 raise
             processes.append((shard, process, log))
         results = []
         for shard, process, log in processes:
-            code = process.wait()
+            while not stopping:
+                try:
+                    code = process.wait(timeout=0.25)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+            if stopping:
+                raise SystemExit(128 + signal.SIGTERM)
             log.close()
             results.append({'shard': shard, 'exit_code': code,
                             'log': f'shard-{shard:04d}.log'})
@@ -97,6 +119,8 @@ def run_workers(workers, output):
                 process.wait()
             log.close()
         raise
+    finally:
+        signal.signal(signal.SIGTERM, previous)
     summary = {'workers': results, 'failed_shards': [r['shard'] for r in results if r['exit_code'] != 0]}
     (run_dir / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
     return run_dir, summary

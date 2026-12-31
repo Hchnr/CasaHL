@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import signal
 import sys
 import time
 
@@ -62,6 +63,19 @@ def load_baseline(directory, case):
 
 
 def main(argv=None):
+    def interrupted(signum, _frame):
+        # A second SIGTERM must not interrupt SDK close or case lock release.
+        signal.signal(signum, signal.SIG_IGN)
+        raise SystemExit(128 + signum)
+
+    previous = signal.signal(signal.SIGTERM, interrupted)
+    try:
+        return _evaluate(argv)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def _evaluate(argv):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--sdk-zip',type=Path,required=True)
     parser.add_argument('--cases',type=Path,required=True)
@@ -101,7 +115,8 @@ def main(argv=None):
     manifest_sha=hashlib.sha256(args.cases.read_bytes()).hexdigest()
     runtime_versions={'opencv':cv2.__version__,'numpy':np.__version__,'python':sys.version.split()[0]}
     sdk_sha=hashlib.sha256(args.sdk_zip.read_bytes()).hexdigest() if not args.dry_run else None
-    print(json.dumps({'task':args.task,'cases':len(selected),'label':label,'policy_sha256':policy_id,'manifest_sha256':manifest_sha}),flush=True)
+    print(json.dumps({'task':args.task,'cases':len(selected),'case_ids':selected,
+                      'label':label,'policy_sha256':policy_id,'manifest_sha256':manifest_sha}),flush=True)
     if args.dry_run:
         return
     sys.path.insert(0,str(args.sdk_zip.resolve(strict=True)))
@@ -149,6 +164,9 @@ def main(argv=None):
                         if video is not None: video.write(cv2.cvtColor(rgb[0],cv2.COLOR_RGB2BGR))
                     result=run_case(client,case,CodePolicy(),baseline_rgb,args.max_control_steps,trace)
                 summary.update(result)
+            except (SystemExit, KeyboardInterrupt):
+                summary.update(status='interrupted')
+                raise
             except Exception as exc:
                 failures+=1
                 summary.update(status='failed',error_type=type(exc).__name__)

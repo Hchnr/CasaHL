@@ -161,7 +161,9 @@ def run(args):
             wait_until_ready(services, args.startup_timeout)
         metadata = [{"slot": s["slot"], "gpu": s["gpu"], "port": s["port"], "url": s["url"],
                      "token_file": str(s["token_file"].resolve())} for s in services]
-        (args.output / "services.json").write_text(json.dumps(metadata, indent=2) + "\n")
+        temporary = args.output / "services.json.tmp"
+        temporary.write_text(json.dumps(metadata, indent=2) + "\n")
+        temporary.replace(args.output / "services.json")
         print(json.dumps({"status": "ready", "services": metadata}), flush=True)
         while True:
             for service in services:

@@ -73,6 +73,16 @@ python -m casahl.score --cases "$CASA_CASES" \
 
 `--dry-run` shows selection and fingerprints without contacting the service. `--num-shards N --shard-index I` distributes sorted cases; independent workers may share the output directory. `--resume` reuses only completed results with matching policy, runner, manifest, case, baseline, SDK and runtime fingerprints. Failures and partial runs are recorded separately and can be retried. The scorer refuses missing, partial, incompatible or differently fingerprinted results and reports success count, episode success rate, Wilson interval per task and task-weighted mean. Results exclude the development case by default and are labelled `held_out_candidates`; preserve a separate final test set if these results are used to tune the policy. Each trace includes policy latency and public-observation diagnostics, including estimated object/target positions and support scores, end-effector position, gripper gap, stage and commanded goal; the scores are heuristic and are not calibrated probabilities. Files and videos are local and ignored by Git.
 
+The node-local simulator supervisor can start one reference simulator service per GPU. It requires a compatible simulator Python, the reference service module and frozen bootstrap. Configure the simulator's required EGL libraries and `PYTHONPATH` in the environment before starting it. `$SIM_RUN` must be a **new**, node-specific directory, and the ports must be available on that node:
+
+```sh
+python -m casahl.simulator_launcher --sim-python "$SIM_PYTHON" \
+  --sim-cwd "$SIM_MODULE_CHECKOUT" --bootstrap "$FROZEN_BOOTSTRAP" \
+  --gpu-count 8 --base-port 18520 --output "$SIM_RUN"
+```
+
+The supervisor stays in the foreground, warms the development case `target50-009-00` on each GPU sequentially and writes `$SIM_RUN/services.json` once all services are ready. It stops the services when interrupted or when a service fails. The bootstrap must perform strict frozen state and RGB checks; a health check alone does not establish that a simulator is compatible. Before starting eight services, run with `--gpu-count 1` and perform the bounded development smoke test above, including at least one control step. A successful fake-service test is not a substitute for this check. Renderer, simulator, asset and driver versions must be recorded and checked across nodes; they are not all captured by the scorer's result fingerprint.
+
 To run multiple shards on each node, use the node-local launcher with one **already running and qualified** simulator service per worker. It does not start services, assign GPUs, or establish an inter-node process group. The services should each use a separate GPU, and the paths and CasaHL/SDK/runtime versions must match on both nodes. Confirm GPU availability before starting the services. For example, after supplying the actual local ports and token files on each node, run the following in Bash with a shared output directory:
 
 ```sh

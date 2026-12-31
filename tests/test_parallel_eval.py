@@ -1,9 +1,15 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
+import signal
+import subprocess
+import sys
 import tempfile
+import time
 import unittest
+import zipfile
 
 from casahl.parallel_eval import main, read_services
 
@@ -43,6 +49,63 @@ class ParallelEvaluationTests(unittest.TestCase):
                 log = (Path(report['log_directory']) / worker['log']).read_text()
                 self.assertEqual(json.loads(log)['cases'], 1)
                 self.assertNotIn('token', log)
+
+    def test_sigterm_releases_both_episodes_and_case_locks(self):
+        # Block during observation validation, after each SDK environment exists.
+        with zipfile.ZipFile(self.root / 'sdk.zip', 'w') as sdk:
+            sdk.writestr('robocasa_env_client/__init__.py', '')
+            sdk.writestr('robocasa_env_client/client.py', '''
+from pathlib import Path
+import time
+
+class Client:
+    def __init__(self, url, token_file, timeout):
+        self.directory = Path(token_file).parent
+
+    def create(self, case_id, request_id):
+        self.environment_id = case_id
+        return self
+
+    @property
+    def metadata(self):
+        (self.directory / (self.environment_id + '.ready')).touch()
+        time.sleep(60)
+
+    def close(self, environment_id):
+        (self.directory / (environment_id + '.closed')).touch()
+''')
+        token = self.root / 'token'
+        token.touch()
+        cases = json.loads(self.cases.read_text())['cases'][:2]
+        for case in cases:
+            case['match']['suite'] = 'atomic_seen'
+            baseline = self.root / 'baseline' / case['case_id']
+            baseline.mkdir()
+            (baseline / 'initial_metadata.json').write_text(
+                json.dumps({'initial_state_verified': True, 'rgb_sha256': 'unused'}))
+        self.cases.write_text(json.dumps({'cases': cases}))
+        command = [sys.executable, '-m', 'casahl.parallel_eval', *self.common[:-1],
+                   '--first-shard', '0', '--service', 'http://localhost:1000', str(token),
+                   '--service', 'http://localhost:1001', str(token)]
+        process = subprocess.Popen(command, start_new_session=True, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, text=True)
+        try:
+            deadline = time.monotonic() + 30
+            while len(list(self.root.glob('*.ready'))) < 2 and process.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertEqual(len(list(self.root.glob('*.ready'))), 2)
+            process.terminate()
+            _, stderr = process.communicate(timeout=15)
+            self.assertEqual(process.returncode, 128 + signal.SIGTERM, stderr)
+            for case in cases:
+                self.assertTrue((self.root / (case['case_id'] + '.closed')).exists())
+                directory = self.root / 'results' / case['case_id']
+                self.assertFalse((directory / '.running').exists())
+                self.assertEqual(json.loads((directory / 'summary.json').read_text())['status'], 'interrupted')
+        finally:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            process.communicate(timeout=5)
 
     def test_failure_reports_failed_shard_and_preserves_other_log(self):
         # With two cases and four shards, shard 0 succeeds and shard 2 has no cases.
