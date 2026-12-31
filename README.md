@@ -1,8 +1,8 @@
 # CasaHL
 
-CasaHL is an experimental non-neural policy and evaluation harness for RoboCasa. It currently supports PandaOmron **`PickPlaceCounterToCabinet`**. The policy receives public RGB frames, State16 and the instruction. It uses classical vision and closed-loop control, with no runtime neural model, LLM, simulator object poses or success signal.
+CasaHL is a non-neural policy and evaluation harness for PandaOmron in RoboCasa. It routes the instruction to a closed-loop skill, reconstructs geometry from public camera views, and tracks movement with State16. Native runs can opt into camera depth. No runtime language model, neural network, task ID, simulator object pose or success signal is supplied to the policy.
 
-The [progress table](docs/progress.md) records four rounds of frozen evaluation and native development runs. On 49 fixed cases the initial policy scored **0/49**. Versions 3 and 4 both scored **9/49 (18.37%)**. This covers one of the 50 tasks. The repeated cases serve as a version comparison. Performance varies with scene, and the policy can lose the object, miss the cabinet opening or fail to reach a stable grasp. The base stays stationary. There is no general collision planner.
+See the [progress tables](docs/progress.md) for per-task success rates, incomplete coverage, parameter experiments and failure stages. All current scores are development results. The original frozen SDK experiment covers one task with RGB only. The newer native benchmark measures multiple tasks and reports the two observation modes separately. Navigation, reliable semantic object identification and general multi-step planning remain open.
 
 ## Installation and tests
 
@@ -29,9 +29,33 @@ Tests cover robot-frame transforms, synthetic stereo reconstruction, Control12 l
 
 - Reference Target50 service: camera order left / wrist / right, upright uint8 RGB at 256×256, and finite native State16 at 20 Hz. Local Gym maps its public camera and robot state fields to that interface.
 - Stereo calibration uses RoboCasa's default, **non-randomized** PandaOmron left/right cameras (60° vertical field of view), mounted on the mobile-base support. An image correspondence check rejects obviously inconsistent calibration, but does not prove metric accuracy. A different camera setup needs an explicit calibrated rig and validation.
-- The native controller is PandaOmron `OSC_POSE`, base-frame delta input with configured translation/rotation output ranges 0.05 m / 0.5 rad per unit input. Control12 uses gripper -1/+1 and achieved-goal mode -1. The reference service's gripper and torso slots are checked before execution; recent robosuite versions can place them in a different order, which the local Gym wrapper handles. The skill uses torso control to reach the upper shelf while keeping the mobile base stationary.
+- The native controller is PandaOmron `OSC_POSE`, base-frame delta input with configured translation/rotation output ranges 0.05 m / 0.5 rad per unit input. Control12 uses gripper -1/+1 and achieved-goal mode -1. The reference service's gripper and torso slots are checked before execution; recent robosuite versions can place them in a different order, which the local Gym wrapper handles. The countertop skill uses torso control to reach the upper shelf. Other skills may also reposition the base.
 - Object selection uses stereo region matching, optional color cues from the instruction and a wrist-view consistency check. Depth and countertop geometry help locate an elevated cabinet opening. Ambiguous detections can stop the policy. During approach the policy limits estimate drift, tracks the object in world coordinates, then holds its estimate during finger occlusion.
 - If the fingers stop descending close to a centered target, the controller can try closing at the measured height. Finger gap and its stability provide a grasp estimate. The controller retracts under the cabinet lip, raises the torso, inserts the object and opens the fingers. An inferred grasp can still slip or be empty.
+
+## Native multi-task evaluation
+
+Use RoboCasa 1.0.1, robosuite 1.5.2, MuJoCo 3.3.1 and the kitchen assets in an EGL-capable Python environment with CasaHL installed. Run from the repository root. The native adapter extracts only the public instruction, upright camera frames and proprioception. In RGB-D mode it converts the three camera depth buffers to metres with robosuite's depth utility. The controller never sees the simulator handle. The SDK and the older inference framework are optional for native runs.
+
+The following Bash example evaluates the initial seven-task development subset on two nodes. Set `RANK` to 0 and 1 on the respective nodes and use the same new shared output path on both. Each worker runs a separate environment. Adjust worker counts to available CPUs, host memory and asset bandwidth. The launcher waits for its child processes and returns an error if any fail.
+
+```bash
+tasks=(PickPlaceCounterToCabinet OpenDrawer CloseToasterOvenDoor CloseFridge
+       OpenCabinet TurnOnMicrowave SlideDishwasherRack)
+selection=()
+for task in "${tasks[@]}"; do selection+=(--task "$task"); done
+python scripts/native_batch.py --output "$RUN" --nodes 2 --rank "$RANK" \
+  --gpu-count 8 --workers-per-gpu 14 --observation-mode rgbd \
+  --seeds 49000 49049 "${selection[@]}"
+# Once both nodes have exited successfully
+python -m casahl.benchmark "$RUN" > "$RUN/report.json"
+```
+
+Add `--task PickPlaceToasterToCounter --task TurnOnSinkFaucet` to include two more experimental skills. Use `--dry-run` to inspect assignments, or `--dev-steps N` for short rollouts that stop on policy termination. Omit `--dev-steps` for evaluation to use each task's own horizon and check for success after every step. Pass `--cases "$CASA_CASES"` to both commands to read the task metadata from the manifest instead of the RoboCasa registry.
+
+The [RoboCasa benchmark](https://robocasa.ai/docs/build/html/benchmarking/benchmarking_overview.html) samples 50 scenarios per task. For a frozen full evaluation, replace the task selection with `--all-tasks` and reserve a fresh range of 50 seeds. For the separate [fixed-kitchen comparison](https://github.com/HexaFuture/HexaShell/blob/main/hexashell/benches/robocasa/protocol.py), supply a local copy of that protocol as `--pretrain50 "$PROTOCOL"`. Its two literal metadata tables are parsed without executing the file. Seeds 0–9 are for development and 10–19 for validation. Reserve 20–49 for the frozen test. Camera resolution here is 256×256. Differences in observations and the historical use of target kitchens must be considered when interpreting a leaderboard comparison.
+
+`observed_task_mean` averages only tasks with results. `overall.score` stays null until all 50 have the required episode count, full horizons, matching policy fingerprints, protocol and observations. The report includes the 18 atomic, 16 seen composite and 16 unseen composite tasks separately. Do not tune skills using the unseen tasks.
 
 ## Direct RoboCasa Gym run
 
