@@ -78,6 +78,31 @@ class StereoRig:
         return (cv2.remap(left, *self.map_left, cv2.INTER_LINEAR),
                 cv2.remap(right, *self.map_right, cv2.INTER_LINEAR))
 
+    def calibration_support(self, left, right):
+        """Count positive-depth matches near the predicted epipolar lines.
+
+        Extract features in the original images, where small objects have more
+        texture and no synthetic keypoints are introduced by the black border.
+        Only the matched coordinates need to be rectified.
+        """
+        import cv2
+        detector = cv2.SIFT_create()
+        keys_l, desc_l = detector.detectAndCompute(left, None)
+        keys_r, desc_r = detector.detectAndCompute(right, None)
+        if desc_l is None or desc_r is None or len(desc_r) < 2:
+            return 0, 0
+        pairs = cv2.BFMatcher().knnMatch(desc_l, desc_r, k=2)
+        matches = [a for a, b in pairs if a.distance < .75 * b.distance]
+        if not matches:
+            return 0, 0
+        def rectify_pixels(pixels, rotation, projection):
+            return cv2.undistortPoints(np.asarray(pixels, dtype=float).reshape(-1, 1, 2),
+                                       self.K, None, R=rotation, P=projection)[:, 0]
+        a = rectify_pixels([keys_l[m.queryIdx].pt for m in matches], self.R1, self.P1)
+        b = rectify_pixels([keys_r[m.trainIdx].pt for m in matches], self.R2, self.P2)
+        aligned = (np.abs(a[:, 1] - b[:, 1]) < 2.) & (a[:, 0] > b[:, 0])
+        return int(aligned.sum()), len(matches)
+
     def point_cloud(self, left, right):
         """Return base-frame points, rectified RGB and a validity mask."""
         import cv2
@@ -87,7 +112,12 @@ class StereoRig:
         matcher = cv2.StereoSGBM_create(minDisparity=0, numDisparities=128, blockSize=5,
                     P1=8*25, P2=32*25, disp12MaxDiff=1, uniquenessRatio=10,
                     speckleWindowSize=40, speckleRange=2, mode=cv2.STEREO_SGBM_MODE_SGBM_3WAY)
-        disparity = matcher.compute(gray_l, gray_r).astype(np.float32) / 16
+        # SGBM otherwise drops the leftmost numDisparities columns, even
+        # when the true correspondence is well inside the other camera.
+        pad = matcher.getNumDisparities()
+        gray_l = cv2.copyMakeBorder(gray_l, 0, 0, pad, 0, cv2.BORDER_CONSTANT)
+        gray_r = cv2.copyMakeBorder(gray_r, 0, 0, pad, 0, cv2.BORDER_CONSTANT)
+        disparity = matcher.compute(gray_l, gray_r)[:, pad:].astype(np.float32) / 16
         rect_points = cv2.reprojectImageTo3D(disparity, self.Q)
         with np.errstate(invalid="ignore"):
             camera_points = rect_points @ self.R1
