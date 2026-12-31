@@ -25,20 +25,21 @@ def find_food_and_plate(points, colors):
     level = np.median(counter[:, 2])
     # The plate is a raised disk. A fitted circle can tolerate a hidden rim.
     rims = points[center & (z > level + .005) & (z < level + .035) & (x < .52)]
-    footprint = np.zeros((150, 200), np.uint8)
+    footprint = np.zeros((150, 200), np.float32)
     uv = np.rint(rims[:, :2] * 200).astype(int) + [0, 100]
     footprint[tuple(uv.T)] = 1
-    contours, _ = cv2.findContours(cv2.dilate(footprint, np.ones((3, 3), np.uint8)),
-                                   cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    # Match the annulus against the cloud instead of requiring a free
+    # perimeter. The rim and appliance feet can touch in projection.
     candidates = []
-    for contour in contours:
-        (v, u), r = cv2.minEnclosingCircle(contour)
-        if 13 < r < 36:
-            score = cv2.contourArea(contour) / r
-            candidates.append((score, u / 200, (v - 100) / 200))
-    if not candidates:
+    for r in range(16, 30, 2):
+        mask = np.zeros((2*r+5, 2*r+5), np.float32)
+        cv2.circle(mask, (r+2, r+2), r, 1, 4)
+        weights = cv2.filter2D(footprint, -1, mask, borderType=cv2.BORDER_CONSTANT) / mask.sum()
+        peak = np.unravel_index(weights[:84].argmax(), weights[:84].shape)
+        candidates.append((weights[peak], peak[0] / 200, (peak[1] - 100) / 200))
+    score, px, py = max(candidates)
+    if score < .08:
         return None
-    _, px, py = max(candidates)
     plate = np.array([px, py, level + .022])
     h, s, v = cv2.cvtColor(colors.reshape(-1, 1, 3), cv2.COLOR_RGB2HSV)[:, 0].T
     crust = points[center & (x > px + .065) & (z > level + .17) & (z < level + .31)
@@ -57,19 +58,25 @@ def find_food_and_plate(points, colors):
 
 
 class PlatingPolicy:
-    def __init__(self, pinch=.012, reach=.54, lift=.09, tilt=49.):
+    def __init__(self, pinch=.010, reach=.54, lift=.09, tilt=49., drop=.177, retreat=.36,
+                 offset=.021, pivot=18.):
+        self.drop, self.retreat, self.offset = drop, retreat, offset
         self.pinch, self.reach, self.lift = pinch, reach, lift
         self.controller = NativeController(max_command=.65)
+        self.tilt, self.pivot = tilt, pivot
+        self.reset()
+
+    def _orient(self, tilt):
         angle = np.deg2rad(tilt)
         c, s = np.cos(angle), np.sin(angle)
         self.controller.desired_rotation = np.array([[c, 0., s], [0., -1., 0.], [s, 0., -c]])
-        self.reset()
 
     @property
     def skill(self):
         return self
 
     def reset(self):
+        self._orient(self.tilt)
         self.stage = Stage.APPROACH
         self.count = 0
         self.error = None
@@ -118,10 +125,10 @@ class PlatingPolicy:
         if self.stage in (Stage.LIFT, Stage.TRANSPORT, Stage.PLACE) and gap < .003:
             return self._fail(state, 'lost_grip')
         closed = self.stage in (Stage.GRASP, Stage.LIFT, Stage.TRANSPORT, Stage.PLACE)
-        forward = 0.
+        forward = torso = 0.
         # Angle the palm out of the cabinet's footprint. Keep the finger
         # closing axis perpendicular to the long direction of the slot.
-        goal = food - np.array([.021, 0., 0.])
+        goal = food - np.array([self.offset, 0., 0.])
         if self.stage == Stage.APPROACH:
             goal += [-.060, 0., .035]
             if food[0] > self.reach + .02 and self.count < 25:
@@ -139,25 +146,32 @@ class PlatingPolicy:
                 self._enter(Stage.LIFT)
         elif self.stage == Stage.LIFT:
             goal = base.inverse_transform(self.grip) + [0, 0, self.lift]
+            # Keep the palm clear of overhead cabinets. Limit vertical
+            # base travel if a slice is jammed against the toaster rim.
+            self._orient(self.tilt + self.pivot * min(1., self.count / 14.))
+            if 14 < self.count < 31:
+                torso = .55
             if eef[2] >= goal[2] - .015 or (stalled and eef[2] > food[2] + .035):
                 self._enter(Stage.TRANSPORT)
         elif self.stage == Stage.TRANSPORT:
-            goal = np.r_[plate[:2], food[2] + self.lift]
+            goal = np.r_[plate[:2], food[2] + self.lift - .01]
             if np.linalg.norm(eef[:2] - plate[:2]) < .025:
                 self._enter(Stage.PLACE)
         elif self.stage == Stage.PLACE:
-            goal = plate + [0, 0, .13]
-            if eef[2] < goal[2] + .02:
+            goal = plate + [-.015, 0, self.drop]
+            if eef[2] < goal[2] + .02 or (stalled and eef[2] < goal[2] + .065):
                 self._enter(Stage.RELEASE)
         elif self.stage == Stage.RELEASE:
-            goal = plate + [0, 0, .13]
+            goal = plate + [-.015, 0, self.drop]
             if gap > .055:
                 self._enter(Stage.RETREAT)
         else:
-            goal = plate + [0, 0, .30]
+            goal = plate + [0, 0, self.retreat]
+            if self.count > 5:
+                forward = -.45
             if eef[2] > goal[2] - .02:
                 self._enter(Stage.DONE)
         self._diag.update(goal_position_base=goal.tolist(), stage_after=self.stage.value)
         action = self.controller.action(state, goal, closed)
-        action[0, 7] = forward
+        action[0, 7], action[0, 10] = forward, torso
         return action

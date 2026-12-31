@@ -32,3 +32,29 @@ def test_no_depth_means_no_approach():
     assert policy.stage == Stage.FAILED
     policy.reset()
     assert policy.stage == Stage.APPROACH
+
+
+def test_rim_localization_with_adjacent_appliance_and_missing_plate():
+    xyz, rgb = scene(.05)
+    x, y, z = xyz.T
+    feet = (x > .42) & (x < .52) & (np.abs(y - .05) < .024)
+    z[feet] = .228
+    _, plate = find_food_and_plate(xyz, rgb)
+    np.testing.assert_allclose(plate, [.33, .05, .23], atol=.016)
+    z[z < .30] = .21
+    assert find_food_and_plate(xyz, rgb) is None
+
+
+def test_pivot_resets_and_stalled_lift_has_limited_torso_motion():
+    policy = PlatingPolicy()
+    rotation = policy.controller.desired_rotation.copy()
+    policy.food = policy.grip = np.array([.50, 0., .49])
+    policy.plate = np.array([.28, .02, .22])
+    policy._enter(Stage.LIFT)
+    state = np.array([0, 0, 0, 0, 0, 0, 1, .5, 0, .49, 1, 0, 0, 0, .01, -.01])
+    moves = [policy.act({'state16': state})[0, 10] for _ in range(45)]
+    assert 0 < np.count_nonzero(moves) < 20
+    assert moves[-1] == 0
+    assert not np.allclose(policy.controller.desired_rotation, rotation)
+    policy.reset()
+    np.testing.assert_allclose(policy.controller.desired_rotation, rotation)
