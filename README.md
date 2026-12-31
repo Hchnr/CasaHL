@@ -11,16 +11,16 @@ Python 3.11 or later is required. The package depends on NumPy and OpenCV; it do
 ```sh
 python -m venv .venv
 . .venv/bin/activate
-pip install -e .
-python -m unittest discover -s tests -v
+pip install -e '.[test]'
+python -m pytest
 ```
 
 To additionally run the actual reference SDK against a local fake HTTP simulator (no GPU or assets required):
 
 ```sh
-CASAHL_TEST_SDK=/path/to/robocasa_env_client.zip python -m unittest discover -s tests -v
+CASAHL_TEST_SDK=/path/to/robocasa_env_client.zip python -m pytest
 # Optional: requires robosuite / MuJoCo, but no RoboCasa kitchen assets.
-CASAHL_TEST_ROBOSUITE=1 MUJOCO_GL=egl python -m unittest discover -s tests -v
+CASAHL_TEST_ROBOSUITE=1 MUJOCO_GL=egl python -m pytest
 ```
 
 Tests cover robot-frame transforms, synthetic stereo reconstruction, Control12 limits, skill progression in a kinematic fixture, public-observation boundaries, failed perception, result identity and scoring. The SDK integration checks wire serialization, episode lifecycle and scoring; its fake simulator is not a physics validation. The optional robosuite `Lift` test uses a real PandaOmron physics environment to check end-effector translation direction, base-height stability and gripper opening/closing; it maps the installed controller's actual action slots and does not validate a RoboCasa kitchen task. The first visual development check used the public RGB and robot state from `target50-009-00`; this case is excluded from default held-out evaluation and scoring. No simulator object positions or success signal from that case were used as policy inputs.
@@ -72,5 +72,34 @@ python -m casahl.score --cases "$CASA_CASES" \
 ```
 
 `--dry-run` shows selection and fingerprints without contacting the service. `--num-shards N --shard-index I` distributes sorted cases; independent workers may share the output directory. `--resume` reuses only completed results with matching policy, runner, manifest, case, baseline, SDK and runtime fingerprints. Failures and partial runs are recorded separately and can be retried. The scorer refuses missing, partial, incompatible or differently fingerprinted results and reports success count, episode success rate, Wilson interval per task and task-weighted mean. Results exclude the development case by default and are labelled `held_out_candidates`; preserve a separate final test set if these results are used to tune the policy. Each trace includes policy latency and public-observation diagnostics, including estimated object/target positions and support scores, end-effector position, gripper gap, stage and commanded goal; the scores are heuristic and are not calibrated probabilities. Files and videos are local and ignored by Git.
+
+The node-local simulator supervisor can start one reference simulator service per GPU. It requires a compatible simulator Python, the reference service module and frozen bootstrap. Configure the simulator's required EGL libraries and `PYTHONPATH` in the environment before starting it. `$SIM_RUN` must be a **new**, node-specific directory, and the ports must be available on that node:
+
+```sh
+python -m casahl.simulator_launcher --sim-python "$SIM_PYTHON" \
+  --sim-cwd "$SIM_MODULE_CHECKOUT" --bootstrap "$FROZEN_BOOTSTRAP" \
+  --gpu-count 8 --base-port 18520 --output "$SIM_RUN"
+```
+
+The supervisor stays in the foreground, warms the development case `target50-009-00` on each GPU sequentially and writes `$SIM_RUN/services.json` once all services are ready. It stops the services when interrupted or when a service fails. The bootstrap must perform strict frozen state and RGB checks; a health check alone does not establish that a simulator is compatible. Before starting eight services, run with `--gpu-count 1` and perform the bounded development smoke test above, including at least one control step. A successful fake-service test is not a substitute for this check. Renderer, simulator, asset and driver versions must be recorded and checked across nodes; they are not all captured by the scorer's result fingerprint.
+
+To run multiple shards on each node, use the node-local launcher with one **already running and qualified** simulator service per worker. It does not start services, assign GPUs, or establish an inter-node process group. The services should each use a separate GPU, and the paths and CasaHL/SDK/runtime versions must match on both nodes. Confirm GPU availability before starting the services. For example, after supplying the actual local ports and token files on each node, run the following in Bash with a shared output directory:
+
+```sh
+# Set FIRST_SHARD=0 on the first node and FIRST_SHARD=8 on the second.
+# This example assumes eight local services on ports 9000..9007; use your actual endpoints.
+services=()
+for gpu in {0..7}; do
+  services+=(--service "http://127.0.0.1:$((9000 + gpu))" "$TOKEN_DIR/token-$gpu")
+done
+python -m casahl.parallel_eval --sdk-zip "$CASA_ENV_SDK" --cases "$CASA_CASES" \
+  --baseline-cases "$CASA_BASELINE_CASES" --output "$SHARED_RESULTS" \
+  --num-shards 16 --first-shard "$FIRST_SHARD" "${services[@]}" --dry-run
+# Repeat without --dry-run after checking all shards and qualifying the services.
+```
+
+If the services were created with a compatible launcher that writes a `services.json` array, the repeated `--service` arguments can be replaced with `--services-file /path/to/services.json`. The file must list a unique nonnegative `slot` and GPU, `port`, `url` and `token_file` for each service. Slots must start at zero and be contiguous; slot `i` is assigned shard `FIRST_SHARD + i`. Relative token paths are resolved against the services file. Supply a different node-local file on each machine.
+
+Each invocation waits for its local workers and prints the failed shard indices and a unique log directory under `$SHARED_RESULTS/_launcher/`, which contains per-shard logs and `summary.json`. It returns a nonzero exit status if any worker fails. Retry failed or interrupted workers with `--resume`; successful cases are reused only if their fingerprints still match. Run the scorer against the shared results after all shards on both nodes complete. A single-case smoke test should use one service and `--num-shards 1 --first-shard 0`, since an empty shard is an error. `--max-control-steps`, `--include-development-cases`, `--record-video` and `--case` have the same meaning as in the single-worker command.
 
 For local setup or simulator errors, review `summary.json`; logs do not contain token values. A `.running` file prevents concurrent runs of a case; after an interrupted worker, verify no process owns it before removing the stale lock. If a step request fails, the harness closes the episode and records failure rather than silently replaying an uncertain action.

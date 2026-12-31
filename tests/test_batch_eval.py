@@ -1,15 +1,72 @@
 import hashlib
+import contextlib
+import io
 import json
+import os
 from pathlib import Path
+import sys
 import tempfile
+import types
 import unittest
+from unittest import mock
 
+import cv2
 import numpy as np
 
+from casahl import batch_eval
 from casahl.batch_eval import load_baseline
 from casahl.score import score
 
 class ScoringTests(unittest.TestCase):
+    def test_result_appearing_while_acquiring_lock_is_not_overwritten(self):
+        # Simulate a competing worker finishing just before this worker's
+        # successful lock acquisition, after setup but before artifact access.
+        for resume, mismatch in ((False, False), (True, False), (True, True)):
+            with self.subTest(resume=resume, mismatch=mismatch), tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp)
+                sdk=root/'sdk.zip'; sdk.write_bytes(b'fake sdk')
+                case={'case_id':'target50-test','command':'put it away',
+                      'match':{'task_name':'PickPlaceCounterToCabinet','suite':'atomic_seen'}}
+                cases=root/'cases.json'; cases.write_text(json.dumps({'cases':[case]}))
+                directory=root/'out'/case['case_id']; directory.mkdir(parents=True)
+                trace=directory/'trace.jsonl'; trace.write_text('original trace\n')
+                source_dir=Path(batch_eval.__file__).parent
+                identity={'case_id':case['case_id'],
+                          'policy_sha256':batch_eval.fingerprint([source_dir/x for x in ('agent.py','controller.py','geometry.py','perception.py','policy.py')]),
+                          'runner_sha256':batch_eval.fingerprint([source_dir/x for x in ('batch_eval.py','target50.py')]),
+                          'manifest_sha256':hashlib.sha256(cases.read_bytes()).hexdigest(),
+                          'case_sha256':hashlib.sha256(json.dumps(case,sort_keys=True,ensure_ascii=False).encode()).hexdigest(),
+                          'baseline_sha256':'baseline', 'sdk_sha256':hashlib.sha256(sdk.read_bytes()).hexdigest(),
+                          'runtime_versions':{'opencv':cv2.__version__,'numpy':np.__version__,'python':sys.version.split()[0]},
+                          'evaluation_label':'held_out_candidates','max_control_steps':0}
+                if mismatch: identity['policy_sha256']='different'
+                previous={**identity,'status':'completed'}
+                summary_path=directory/'summary.json'
+                real_open=os.open
+                def complete_competitor(path, flags, mode=0o777):
+                    self.assertEqual(Path(path),directory/'.running')
+                    summary_path.write_text(json.dumps(previous))
+                    return real_open(path,flags,mode)
+                client_module=types.ModuleType('robocasa_env_client.client')
+                client_module.Client=lambda *args,**kwargs: object()
+                package=types.ModuleType('robocasa_env_client'); package.__path__=[]
+                args=['--sdk-zip',str(sdk),'--cases',str(cases),'--baseline-cases',str(root/'baseline'),
+                      '--env-url','http://localhost','--token-file',str(root/'token'),'--output',str(root/'out')]
+                if resume: args.append('--resume')
+                with mock.patch.dict(sys.modules,{'robocasa_env_client':package,'robocasa_env_client.client':client_module}), \
+                     mock.patch.object(sys,'path',sys.path[:]), \
+                     mock.patch.object(batch_eval,'load_baseline',return_value=('rgb','baseline')), \
+                     mock.patch.object(batch_eval.os,'open',side_effect=complete_competitor), \
+                     mock.patch.object(batch_eval,'run_case') as run, contextlib.redirect_stdout(io.StringIO()):
+                    if resume and not mismatch:
+                        batch_eval.main(args)
+                    else:
+                        with self.assertRaises(ValueError): batch_eval.main(args)
+                    run.assert_not_called()
+                self.assertEqual(json.loads(summary_path.read_text()),previous)
+                self.assertEqual(trace.read_text(),'original trace\n')
+                self.assertFalse((directory/'.running').exists())
+
     def test_canonical_rgb_baseline_checks_file_hashes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)

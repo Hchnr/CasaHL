@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import signal
 import sys
 import time
 
@@ -62,6 +63,19 @@ def load_baseline(directory, case):
 
 
 def main(argv=None):
+    def interrupted(signum, _frame):
+        # A second SIGTERM must not interrupt SDK close or case lock release.
+        signal.signal(signum, signal.SIG_IGN)
+        raise SystemExit(128 + signum)
+
+    previous = signal.signal(signal.SIGTERM, interrupted)
+    try:
+        return _evaluate(argv)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def _evaluate(argv):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--sdk-zip',type=Path,required=True)
     parser.add_argument('--cases',type=Path,required=True)
@@ -101,7 +115,8 @@ def main(argv=None):
     manifest_sha=hashlib.sha256(args.cases.read_bytes()).hexdigest()
     runtime_versions={'opencv':cv2.__version__,'numpy':np.__version__,'python':sys.version.split()[0]}
     sdk_sha=hashlib.sha256(args.sdk_zip.read_bytes()).hexdigest() if not args.dry_run else None
-    print(json.dumps({'task':args.task,'cases':len(selected),'label':label,'policy_sha256':policy_id,'manifest_sha256':manifest_sha}),flush=True)
+    print(json.dumps({'task':args.task,'cases':len(selected),'case_ids':selected,
+                      'label':label,'policy_sha256':policy_id,'manifest_sha256':manifest_sha}),flush=True)
     if args.dry_run:
         return
     sys.path.insert(0,str(args.sdk_zip.resolve(strict=True)))
@@ -119,42 +134,49 @@ def main(argv=None):
         identity={'case_id':case_id,'policy_sha256':policy_id,'manifest_sha256':manifest_sha,'case_sha256':case_digest,
                   'baseline_sha256':baseline_sha,'sdk_sha256':sdk_sha,'runner_sha256':runner_id,'runtime_versions':runtime_versions,
                   'evaluation_label':label,'max_control_steps':args.max_control_steps}
-        if summary_path.exists():
-            previous=json.loads(summary_path.read_text())
-            if any(previous.get(k)!=v for k,v in identity.items()):
-                raise ValueError(f'{case_id}: existing result has a different evaluation identity')
-            if not args.resume:
-                raise ValueError(f'{case_id}: result exists; use --resume or a new directory')
-            if previous.get('status')=='completed':
-                print(f'{case_id}: already completed',flush=True)
-                continue
         lock=directory/'.running'
         try:
             fd=os.open(lock,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
         except FileExistsError:
             raise RuntimeError(f'{case_id}: run lock exists: {lock}') from None
         os.close(fd)
-        summary={**identity,'task':args.task,'suite':case['match']['suite'],'status':'started'}
-        video=None
         try:
-            if args.record_video:
-                video=cv2.VideoWriter(str(directory/'left.mp4'),cv2.VideoWriter_fourcc(*'mp4v'),20,(256,256))
-                if not video.isOpened(): raise RuntimeError('cannot initialize video writer')
-            with (directory/'trace.jsonl').open('w') as trace_file:
-                def trace(row,rgb):
-                    trace_file.write(json.dumps(row,allow_nan=False)+'\n')
-                    if video is not None: video.write(cv2.cvtColor(rgb[0],cv2.COLOR_RGB2BGR))
-                result=run_case(client,case,CodePolicy(),baseline_rgb,args.max_control_steps,trace)
-            summary.update(result)
-        except Exception as exc:
-            failures+=1
-            summary.update(status='failed',error_type=type(exc).__name__)
-            if type(exc) in (ValueError, FileNotFoundError):
-                summary['error']=str(exc)[:300]
-            # Network exceptions may contain private endpoints, so do not save them.
+            # The result can appear while another worker is acquiring the lock.
+            # Check it only while holding the lock, before opening any artifacts.
+            if summary_path.exists():
+                previous=json.loads(summary_path.read_text())
+                if any(previous.get(k)!=v for k,v in identity.items()):
+                    raise ValueError(f'{case_id}: existing result has a different evaluation identity')
+                if not args.resume:
+                    raise ValueError(f'{case_id}: result exists; use --resume or a new directory')
+                if previous.get('status')=='completed':
+                    print(f'{case_id}: already completed',flush=True)
+                    continue
+            summary={**identity,'task':args.task,'suite':case['match']['suite'],'status':'started'}
+            video=None
+            try:
+                if args.record_video:
+                    video=cv2.VideoWriter(str(directory/'left.mp4'),cv2.VideoWriter_fourcc(*'mp4v'),20,(256,256))
+                    if not video.isOpened(): raise RuntimeError('cannot initialize video writer')
+                with (directory/'trace.jsonl').open('w') as trace_file:
+                    def trace(row,rgb):
+                        trace_file.write(json.dumps(row,allow_nan=False)+'\n')
+                        if video is not None: video.write(cv2.cvtColor(rgb[0],cv2.COLOR_RGB2BGR))
+                    result=run_case(client,case,CodePolicy(),baseline_rgb,args.max_control_steps,trace)
+                summary.update(result)
+            except (SystemExit, KeyboardInterrupt):
+                summary.update(status='interrupted')
+                raise
+            except Exception as exc:
+                failures+=1
+                summary.update(status='failed',error_type=type(exc).__name__)
+                if type(exc) in (ValueError, FileNotFoundError):
+                    summary['error']=str(exc)[:300]
+                # Network exceptions may contain private endpoints, so do not save them.
+            finally:
+                if video is not None: video.release()
+                atomic_json(summary_path,summary)
         finally:
-            if video is not None: video.release()
-            atomic_json(summary_path,summary)
             lock.unlink(missing_ok=True)
         print(json.dumps({'case_id':case_id,'status':summary['status'],'steps':summary.get('steps'),
                           'success':summary.get('success'),'error_type':summary.get('error_type')}),flush=True)
