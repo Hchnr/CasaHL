@@ -82,9 +82,14 @@ class PickPlacePolicy:
         self._approach_x = None
         self._release_position = None
         self._insert_progress = []
+        self._descent_heights = []
+        self._contact_height = None
 
     def _transition(self, stage):
         self.stage, self.stage_steps = stage, 0
+        if stage == Stage.DESCEND:
+            self._descent_heights.clear()
+            self._contact_height = None
 
     def _fail(self, reason):
         self.reason = reason
@@ -126,10 +131,22 @@ class PickPlacePolicy:
                     return Goal(pos, closed, stage)
             if near(pos): self._transition(Stage.DESCEND)
         elif stage == Stage.DESCEND:
-            pos, closed = obj, False
+            pos, closed = obj.copy(), False
+            # A tall or irregular object can stop the open fingers above
+            # the stereo center. Only try closing when centered on it.
+            self._descent_heights = (self._descent_heights + [float(eef[2])])[-10:]
+            contact = (len(self._descent_heights) == 10
+                       and np.ptp(self._descent_heights) < .002
+                       and np.linalg.norm(eef[:2] - obj[:2]) < .025
+                       and .0 < eef[2] - obj[2] < .085 and state.orientation_ready)
+            if contact:
+                self._contact_height = float(eef[2])
+                pos[2] = self._contact_height
             if near(pos): self._transition(Stage.GRASP)
         elif stage == Stage.GRASP:
-            pos, closed = obj, True
+            pos, closed = obj.copy(), True
+            if self._contact_height is not None:
+                pos[2] = self._contact_height
             if state.holding:
                 self._upper = target[2] - obj[2] > 2 * self.config.clearance + .05
                 if self._upper:
