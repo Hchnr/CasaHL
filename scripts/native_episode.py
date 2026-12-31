@@ -38,6 +38,7 @@ def run_episode(output, node, seed, split, max_steps, create_env, source_state,
     directory = output / f'node{node}' / f'seed{seed}'
     directory.mkdir(parents=True, exist_ok=False)
     policy_id = batch_eval.policy_fingerprint()
+    creating = time.monotonic()
     env = create_env(task, seed=seed, camera_depths=observation_mode == 'rgbd',
                      camera_names=CAMERAS.copy(), camera_widths=256, camera_heights=256, **options)
     try:
@@ -80,7 +81,8 @@ def run_episode(output, node, seed, split, max_steps, create_env, source_state,
         env.close()
     summary = {k: row[k] for k in ('step', 'success', 'elapsed', 'stage', 'error')}
     summary.update(seed=seed, split=split, task=task, max_steps=max_steps, policy_sha256=policy_id,
-                   observation_mode=observation_mode, full_horizon=full_horizon)
+                   observation_mode=observation_mode, full_horizon=full_horizon,
+                   setup_seconds=start - creating)
     if protocol:
         summary.update(protocol='pretrain50', protocol_sha256=protocol.source_sha256)
     batch_eval.atomic_json(directory / 'summary.json', summary)

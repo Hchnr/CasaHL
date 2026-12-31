@@ -46,6 +46,7 @@ def test_public_inputs_and_early_stop(tmp_path, monkeypatch, stage, success, ste
     assert [r['step'] for r in rows] == list(range(1, steps + 1))
     assert result == json.loads((folder / 'summary.json').read_text())
     assert result['success'] is success and result['step'] == steps
+    assert result['setup_seconds'] >= 0 and result['elapsed'] >= 0
     assert result['seed'] == 42 and result['split'] == 'target' and len(result['policy_sha256']) == 64
     env.close.assert_called_once()
 
