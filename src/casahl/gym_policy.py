@@ -11,6 +11,9 @@ class RoboCasaGymPolicy:
     def reset(self, seed=None):
         self.policy.reset()
 
+    def diagnostics(self):
+        return self.policy.diagnostics()
+
     def act(self, observation):
         state=np.concatenate([np.asarray(observation[key],dtype=float) for key in (
             'state.base_position','state.base_rotation','state.end_effector_position_relative',

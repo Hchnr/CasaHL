@@ -1,4 +1,5 @@
 import unittest
+import json
 import numpy as np
 
 from casahl.agent import CodePolicy
@@ -40,6 +41,28 @@ class AgentTests(unittest.TestCase):
             if agent.skill.stage in (Stage.DONE,Stage.FAILED): break
         self.assertEqual(agent.skill.stage,Stage.DONE,agent.error)
         self.assertLess(np.linalg.norm(agent.object_position-np.array([.55,-.1,.4])),.15)
+
+    def test_public_diagnostics_and_recovery(self):
+        class RecoveringPerception:
+            def __init__(self): self.calls=0
+            def estimate(self, rgb, command):
+                self.calls += 1
+                if self.calls == 1: raise PerceptionError("temporary")
+                return (Detection(np.array([.4,.1,.1]),(5.,5.),20,1.),
+                        Detection(np.array([.55,-.1,.4]),(float("nan"),float("nan")),20,1.))
+        agent=CodePolicy(perception=RecoveringPerception())
+        obs={'state16':self.state(),'rgb':None,'command':'brown cabinet'}
+        agent.act(obs)
+        self.assertEqual(agent.diagnostics()['perception'], 'failed')
+        agent.act(obs)
+        diag=agent.diagnostics()
+        self.assertEqual(diag['perception'], 'accepted')
+        self.assertIsNone(diag['target_detection']['pixel'])
+        self.assertIsNone(agent.error)
+        self.assertEqual(agent.missing_steps,0)
+        json.dumps(diag,allow_nan=False)
+        agent.reset()
+        self.assertEqual(agent.diagnostics(),{})
 
     def test_missing_perception_fails_closed(self):
         agent=CodePolicy(perception=MissingPerception())

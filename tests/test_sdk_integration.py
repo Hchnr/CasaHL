@@ -68,7 +68,10 @@ class SDKIntegrationTests(unittest.TestCase):
                 summary=json.loads((out/case['case_id']/'summary.json').read_text())
                 self.assertEqual(summary['status'],'completed');self.assertFalse(summary['success'])
                 self.assertEqual(summary['steps'],3);self.assertTrue(Handler.closed)
-                self.assertEqual(len((out/case['case_id']/'trace.jsonl').read_text().splitlines()),3)
+                rows=[json.loads(row) for row in (out/case['case_id']/'trace.jsonl').read_text().splitlines()]
+                self.assertEqual(len(rows),3)
+                self.assertGreaterEqual(rows[0]['policy_seconds'],0)
+                self.assertEqual(rows[0]['diagnostics']['perception'],'failed')
                 score_file=root/'score.json'
                 scored=subprocess.run([sys.executable,'-m','casahl.score','--cases',str(cases),'--results',str(out),
                                        '--output',str(score_file)],env=env,capture_output=True,text=True,timeout=30)
