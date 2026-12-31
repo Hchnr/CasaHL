@@ -32,25 +32,28 @@ _COLORS = {
     "green": ((35, 90), (55, 255), (35, 255)),
     "red": ((0, 10), (90, 255), (50, 255)),
     "blue": ((95, 135), (75, 255), (40, 255)),
+    "white": ((0, 179), (0, 45), (190, 255)),
+    "black": ((0, 179), (0, 255), (0, 65)),
+    "gray": ((0, 179), (0, 40), (65, 190)),
 }
 
 
 def command_color(command):
     words = set(re.findall(r"[a-z]+", command.lower()))
     found = [name for name in _COLORS if name in words]
-    if len(found) != 1:
-        raise PerceptionError("expected exactly one supported object color in the command")
     if not ({"cabinet", "cupboard"} & words):
         raise PerceptionError("only placement in an open cabinet is currently supported")
-    return found[0]
+    # Color-free descriptions fall back to generic foreground candidates. If
+    # multiple colors occur we do not guess which phrase describes the object.
+    return found[0] if len(found) == 1 else None
 
 
 def find_object(points, rgb, valid, color):
     """Find a compact, colored candidate; reject missing and ambiguous detections."""
-    if color not in _COLORS:
+    if color is not None and color not in _COLORS:
         raise PerceptionError("unsupported object color")
     hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
-    bounds = _COLORS[color]
+    bounds = _COLORS[color] if color else ((0,179),(55,255),(35,255))
     mask = cv2.inRange(hsv, np.array([x[0] for x in bounds], np.uint8),
                        np.array([x[1] for x in bounds], np.uint8))
     if color == "red":

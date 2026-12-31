@@ -51,7 +51,8 @@ class AgentTests(unittest.TestCase):
 
     def test_color_selection_and_ambiguity(self):
         self.assertEqual(command_color('Place the brown item in the cabinet'),'brown')
-        with self.assertRaises(PerceptionError): command_color('put the item in the cabinet')
+        self.assertIsNone(command_color('put the item in the cabinet'))
+        with self.assertRaises(PerceptionError): command_color('put the item in the oven')
         rgb=np.zeros((256,256,3),dtype=np.uint8);rgb[10:16,10:16]=[170,95,40]
         valid=np.zeros((256,256),dtype=bool);valid[10:16,10:16]=True
         points=np.zeros((256,256,3));points[10:16,10:16]=[.5,.1,.2]

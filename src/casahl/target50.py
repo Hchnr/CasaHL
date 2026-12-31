@@ -43,7 +43,7 @@ def validate_observation(observation, case, initial_rgb_sha256=None):
             raise ValueError("frozen initial RGB snapshots do not match")
 
 
-def run_case(client, case, policy, initial_rgb_sha256, max_steps=0):
+def run_case(client, case, policy, initial_rgb_sha256, max_steps=0, trace=None):
     """Run a frozen case; a short run is partial and not a benchmark result."""
     if max_steps < 0:
         raise ValueError("max_steps must be nonnegative")
@@ -66,6 +66,10 @@ def run_case(client, case, policy, initial_rgb_sha256, max_steps=0):
                                             "command": case["command"]}))
             if action.shape != (1, 12) or action.dtype not in (np.float32, np.float64) or not np.isfinite(action).all():
                 raise ValueError("policy must return one finite float Control12 command")
+            if trace is not None:
+                trace({"step":step, "action":action[0].tolist(),
+                       "stage":getattr(getattr(policy, "skill", None), "stage", None),
+                       "policy_error":getattr(policy, "error", None)}, arrays["history_rgb"][-1])
             obs = client.step(obs, action, request_id=f"{request_id}-step-{step}", return_transitions=True)
             validate_observation(obs, case)
             if obs.metadata["step"] != step + 1 or not np.array_equal(obs.arrays["applied_actions"], action):
@@ -74,7 +78,9 @@ def run_case(client, case, policy, initial_rgb_sha256, max_steps=0):
         return {"case_id": case["case_id"], "suite": case["match"]["suite"],
                 "status": "completed" if obs.done else "partial", "success": bool(meta["success"]),
                 "terminated": bool(meta["terminated"]), "truncated": bool(meta["truncated"]),
-                "steps": meta["step"], "elapsed_seconds": time.monotonic() - started}
+                "steps": meta["step"], "elapsed_seconds": time.monotonic() - started,
+                "policy_stage":getattr(getattr(policy, "skill", None), "stage", None),
+                "policy_error":getattr(policy, "error", None)}
     finally:
         if obs is not None:
             client.close(obs.environment_id)

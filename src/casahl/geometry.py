@@ -94,4 +94,13 @@ class StereoRig:
             base_points = self.left.transform(camera_points)
         valid = (disparity > 0) & np.isfinite(base_points).all(axis=-1)
         valid &= (rect_points[..., 2] > 0.15) & (rect_points[..., 2] < 3.0)
+        # Rectification creates black borders; they must never become 3-D points.
+        lx,ly=self.map_left; rx,ry=self.map_right
+        left_inside=(lx>=0)&(lx<self.width-1)&(ly>=0)&(ly<self.height-1)
+        right_inside=(rx>=0)&(rx<self.width-1)&(ry>=0)&(ry<self.height-1)
+        yy,xx=np.indices(disparity.shape)
+        right_column=np.rint(xx-disparity).astype(np.int32)
+        in_range=(right_column>=0)&(right_column<self.width)
+        right_ok=right_inside[yy,np.clip(right_column,0,self.width-1)]
+        valid &= left_inside & in_range & right_ok
         return base_points, rect_left, valid

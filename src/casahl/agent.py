@@ -28,6 +28,8 @@ class CodePolicy:
         self.skill.reset()
         self.object_position=None
         self.target_position=None
+        self.object_world=None
+        self.target_world=None
         self.grasp_offset=None
         self.grip_steps=0
         self.release_steps=0
@@ -38,13 +40,15 @@ class CodePolicy:
 
     def act(self, observation):
         state=np.asarray(observation['state16'],dtype=float)
-        _,hand=state16_poses(state)
+        base,hand=state16_poses(state)
         self.steps += 1
         if self.skill.stage in (Stage.DONE,Stage.FAILED):
             return self.controller.action(state,None,False)
         if self.object_position is None or self.target_position is None:
             try:
                 obj,target=self.perception.estimate(observation['rgb'],observation['command'])
+                self.object_world=base.transform(obj.position)
+                self.target_world=base.transform(target.position)
                 self.object_position=obj.position.copy()
                 self.target_position=target.position.copy()
             except PerceptionError as exc:
@@ -53,6 +57,8 @@ class CodePolicy:
                 if self.missing_steps > 10:
                     self.skill._fail("perception_unavailable")
                 return self.controller.action(state,None,False)
+        self.object_position=base.inverse_transform(self.object_world)
+        self.target_position=base.inverse_transform(self.target_world)
         stage=self.skill.stage
         if stage in (Stage.APPROACH, Stage.DESCEND) and self.steps % 8 == 0:
             try:
@@ -60,6 +66,8 @@ class CodePolicy:
                 if np.linalg.norm(obj.position-self.object_position) < .12:
                     self.object_position = obj.position.copy()
                     self.target_position = target.position.copy()
+                    self.object_world = base.transform(self.object_position)
+                    self.target_world = base.transform(self.target_position)
             except PerceptionError:
                 pass
         gap=abs(float(state[14]-state[15]))
@@ -75,6 +83,7 @@ class CodePolicy:
             holding=gap > .004
             if self.grasp_offset is not None:
                 self.object_position=hand.position+self.grasp_offset
+                self.object_world=base.transform(self.object_position)
         elif stage == Stage.RELEASE:
             self.release_steps += 1
             holding=not (self.release_steps >= self.settle_steps and gap > .025)
