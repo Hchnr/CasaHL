@@ -118,6 +118,12 @@ class PickPlacePolicy:
         torso = 0.0
         if stage == Stage.APPROACH:
             pos, closed = obj + up, False
+            if target[2] - obj[2] > 2 * self.config.clearance + .05:
+                # Lower the wrist on the near side of the shelf first.
+                pos[2] = obj[2] + min(self.config.clearance, .12)
+                if eef[2] > pos[2] + self.config.position_tolerance:
+                    pos[0] = min(eef[0], obj[0])
+                    return Goal(pos, closed, stage)
             if near(pos): self._transition(Stage.DESCEND)
         elif stage == Stage.DESCEND:
             pos, closed = obj, False

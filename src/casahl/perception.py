@@ -224,6 +224,10 @@ class StereoPerception:
         color = command_color(command)
         aligned, total = self.rig.calibration_support(rgb[0], rgb[2])
         if aligned < 5 or aligned / max(total, 1) < .25:
+            # Low-contrast kitchens have few default SIFT features. Require
+            # the same epipolar evidence from a denser set of keypoints.
+            aligned, total = self.rig.calibration_support(rgb[0], rgb[2], contrast_threshold=.02)
+        if aligned < 5 or aligned / max(total, 1) < .25:
             raise PerceptionError("stereo images do not support the assumed camera calibration")
         points, image, valid = self.rig.point_cloud(rgb[0], rgb[2])
         table_z = counter_height(points, valid)

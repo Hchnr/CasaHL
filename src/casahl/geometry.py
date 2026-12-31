@@ -78,7 +78,7 @@ class StereoRig:
         return (cv2.remap(left, *self.map_left, cv2.INTER_LINEAR),
                 cv2.remap(right, *self.map_right, cv2.INTER_LINEAR))
 
-    def calibration_support(self, left, right):
+    def calibration_support(self, left, right, contrast_threshold=.04):
         """Count positive-depth matches near the predicted epipolar lines.
 
         Extract features in the original images, where small objects have more
@@ -86,7 +86,7 @@ class StereoRig:
         Only the matched coordinates need to be rectified.
         """
         import cv2
-        detector = cv2.SIFT_create()
+        detector = cv2.SIFT_create(contrastThreshold=contrast_threshold)
         keys_l, desc_l = detector.detectAndCompute(left, None)
         keys_r, desc_r = detector.detectAndCompute(right, None)
         if desc_l is None or desc_r is None or len(desc_r) < 2:
