@@ -1,10 +1,12 @@
 # CasaHL
 
-CasaHL explores code-based, non-neural policies for RoboCasa. This initial increment provides an observation-driven pick-and-place skill, evaluation scaffolding and protocol checks. **It is not yet an end-to-end RoboCasa policy:** visual object/target localization, grasp verification, controller calibration and the bridge from Cartesian goals to native actions still need implementation and real simulator validation. No task success or generalization claim is made yet.
+CasaHL is an experimental non-neural RoboCasa policy and evaluation harness. The current policy targets **`PickPlaceCounterToCabinet`** with PandaOmron: it uses public RGB images and State16, classical stereo, geometric/appearance heuristics, a closed-loop skill and native Control12. It does not use a neural network, an LLM at runtime, simulator object poses or success signals as policy inputs.
 
-## Install and test the standalone components
+The full policy-to-evaluation path is implemented, but **has not yet been exercised in a live RoboCasa episode**. The grasp and placement heuristics, controller scaling and real success rate must be validated once simulator resources are available. A single pick-and-place task is supported; this is not a general solution for all Target50 tasks. Perception can fail for textureless or ambiguous objects, occlusions, unexpected colors, or cabinets that do not match its geometric cues; on uncertainty it stops rather than substituting privileged state. Collision avoidance and moving the base to extend reach are not implemented.
 
-Python 3.11 or later and NumPy are required. The tests use Python's standard `unittest` runner.
+## Installation and tests
+
+Python 3.11 or later is required. The package depends on NumPy and OpenCV; it does not install a simulator or SDK.
 
 ```sh
 python -m venv .venv
@@ -13,34 +15,62 @@ pip install -e .
 python -m unittest discover -s tests -v
 ```
 
-`PickPlacePolicy` consumes estimated end-effector, object and target positions in one metric frame, plus a grasp-status estimate. It emits Cartesian goals and retains its own stage/history. It accepts no simulator handle or success signal. These positions and grasp status must come from an actual perception implementation; they are not outputs of RoboCasa's standard Gym wrapper. The initial skill assumes that its position goals are appropriate for the end effector; grasp offsets, orientation, obstacles and reachability are not yet solved.
-
-## Local RoboCasa probe
-
-Install RoboCasa and its assets following the [official setup instructions](https://github.com/robocasa/robocasa#installation). For reproducibility, the first integration attempt used RoboCasa commit `8471065f52d088a0070d310c0d6ed599d099089e`, robosuite commit `5ce6643f3092639d08f7b0f90ed1c6a84f50552c`, MuJoCo 3.3.1, NumPy 2.2.5 and Python 3.12.3. The official instructions recommend Python 3.11; validate and record your actual environment and asset versions before comparing results.
+To additionally run the actual reference SDK against a local fake HTTP simulator (no GPU or assets required):
 
 ```sh
-# Use the same Python environment that contains RoboCasa and CasaHL.
-MUJOCO_GL=egl python -m casahl.cli probe --task PickPlaceCounterToSink \
-  --split pretrain --seeds 0 --output outputs/probe
-MUJOCO_GL=egl python -m casahl.cli random --task PickPlaceCounterToSink \
-  --split pretrain --seeds 0,1 --max-steps 100 --output outputs/random
+CASAHL_TEST_SDK=/path/to/robocasa_env_client.zip python -m unittest discover -s tests -v
+# Optional: requires robosuite / MuJoCo, but no RoboCasa kitchen assets.
+CASAHL_TEST_ROBOSUITE=1 MUJOCO_GL=egl python -m unittest discover -s tests -v
 ```
 
-The probe records observation shapes and action space; `--no-render` yields blank camera images. The random policy is a connectivity baseline, **not** the planned manipulation policy. Each invocation requires a new output directory and writes status and configuration to `summary.json`; random rollouts additionally write step traces. The local runner stops on the first reported success, termination, truncation or step limit, and reports a Wilson interval. This is a local diagnostic, not the Target50 scoring protocol.
+Tests cover robot-frame transforms, synthetic stereo reconstruction, Control12 limits, skill progression in a kinematic fixture, public-observation boundaries, failed perception, result identity and scoring. The SDK integration checks wire serialization, episode lifecycle and scoring; its fake simulator is not a physics validation. The optional robosuite `Lift` test uses a real PandaOmron physics environment to check end-effector translation direction, base-height stability and gripper opening/closing; it maps the installed controller's actual action slots and does not validate a RoboCasa kitchen task. The first visual development check used the public RGB and robot state from `target50-009-00`; this case is excluded from default held-out evaluation and scoring. No simulator object positions or success signal from that case were used as policy inputs.
 
-## Frozen Target50 qualification
+## Observation and control assumptions
 
-`casahl.target50` separately implements a single-control-step SDK loop based on the evaluation protocol in `innata-framework-inference`. It validates case identity, official horizon, synchronized RGB/State16, 20 Hz, per-step success checking, initial simulator state and the supplied frozen RGB hashes. It passes only RGB, State16 and the case command to a policy. The zero-action CLI is limited to 1–32 steps and labels unfinished cases `partial`:
+- Reference Target50 service: camera order left / wrist / right, upright uint8 RGB at 256×256, and finite native State16 at 20 Hz. Local Gym maps its public camera and robot state fields to that interface.
+- Stereo calibration uses RoboCasa's default, **non-randomized** PandaOmron left/right cameras (60° vertical field of view), mounted on the mobile-base support. An image correspondence check rejects obviously inconsistent calibration, but does not prove metric accuracy. A different camera setup needs an explicit calibrated rig and validation.
+- The native controller is PandaOmron `OSC_POSE`, base-frame delta input with configured translation/rotation output ranges 0.05 m / 0.5 rad per unit input. Control12 uses gripper -1/+1 and achieved-goal mode -1. The reference service's gripper and torso slots are checked before execution; recent robosuite versions can place them in a different order, which the local Gym wrapper handles. Translation and gripper response have been checked in a simplified robosuite physics environment; RoboCasa grasp geometry and collision behaviour are not yet verified.
+- Object selection uses color cues when available and otherwise searches compact foreground candidates; an elevated wood-colored stereo region is used as a cabinet placement estimate. These cues are general image/geometry rules, not a guarantee of semantic recognition or a verified cabinet floor. The skill replans position from observations, tracks estimated geometry as the base pose changes, and has bounded timeouts and a failed-perception stop.
+
+## Direct RoboCasa Gym run
+
+Install RoboCasa, robosuite, MuJoCo and kitchen assets with the [official instructions](https://github.com/robocasa/robocasa#installation). The initial setup attempt used RoboCasa commit `8471065f52d088a0070d310c0d6ed599d099089e`, robosuite commit `5ce6643f3092639d08f7b0f90ed1c6a84f50552c`, MuJoCo 3.3.1, NumPy 2.2.5 and Python 3.12.3. Official RoboCasa instructions recommend Python 3.11. Use compatible pinned versions and record actual asset, simulator and renderer versions for comparisons.
 
 ```sh
-python -m casahl.target50_cli \
-  --sdk-zip /path/to/robocasa_env_client.zip \
-  --cases /path/to/robocasa-target50.json \
-  --case target50-001-00 \
-  --initial-metadata /path/to/target50-001-00/initial_metadata.json \
-  --env-url "$CASA_ENV_URL" --token-file "$CASA_ENV_TOKEN_FILE" \
-  --max-steps 4 --output outputs/target50-probe
+# Run using the Python environment containing both RoboCasa and CasaHL.
+MUJOCO_GL=egl python -m casahl.cli probe --task PickPlaceCounterToCabinet \
+  --split pretrain --seeds 0 --output outputs/gym-probe
+MUJOCO_GL=egl python -m casahl.cli code --task PickPlaceCounterToCabinet \
+  --split pretrain --seeds 0,1 --max-steps 1000 --output outputs/gym-code
 ```
 
-The SDK and frozen artifacts are not included. No privileged simulator state is requested. This probe has not yet been run against the reference simulator in this environment; it must pass its snapshot checks before any comparison. The initial `PickPlaceCounterToSink` task is absent from the reference Target50 manifest, so a comparable evaluation requires selecting a shared task and matching all other conditions. Never treat partial probes, random actions or privileged-state debugging as policy benchmark results.
+Each invocation requires a new output directory. `summary.json` records versions, observations, configuration and episode results; `trace.jsonl` records actions and control-step results. The local runner stops on success, termination, truncation or its step limit. `random` is also available as a connectivity baseline. These local runs are not the frozen Target50 scoring protocol.
+
+## Frozen Target50 evaluation
+
+The batch harness uses the reference SDK and frozen case manifest, following the `innata-framework-inference` evaluation protocol. You need a running compatible simulator service, its token file and SDK zip, the frozen case manifest, and a baseline directory containing either `<case-id>/initial_metadata.json` with verified RGB hashes or the reference frozen `<case-id>/scene.json` and `observation.npz` files. For the latter, the scene and snapshot file hashes are checked against the manifest and scene metadata before deriving the RGB hash. The harness verifies task/case, camera order, 20 Hz, official horizon, synchronized RGB/State16, per-step success checks, frozen initial state and strict RGB hashes. It executes one action per control step until the official episode ends, and keeps the simulator success signal outside the policy.
+
+First perform a bounded development smoke test. It produces a **partial diagnostic**, not a benchmark score:
+
+```sh
+python -m casahl.batch_eval \
+  --sdk-zip "$CASA_ENV_SDK" --cases "$CASA_CASES" \
+  --baseline-cases "$CASA_BASELINE_CASES" --env-url "$CASA_ENV_URL" \
+  --token-file "$CASA_ENV_TOKEN_FILE" --output outputs/target50-smoke \
+  --case target50-009-00 --include-development-cases --max-control-steps 32 --record-video
+```
+
+When the smoke test and simulator qualification pass, run the held-out candidates for the supported task:
+
+```sh
+python -m casahl.batch_eval \
+  --sdk-zip "$CASA_ENV_SDK" --cases "$CASA_CASES" \
+  --baseline-cases "$CASA_BASELINE_CASES" --env-url "$CASA_ENV_URL" \
+  --token-file "$CASA_ENV_TOKEN_FILE" --output outputs/target50-cabinet
+python -m casahl.score --cases "$CASA_CASES" \
+  --results outputs/target50-cabinet --output outputs/target50-cabinet-score.json
+```
+
+`--dry-run` shows selection and fingerprints without contacting the service. `--num-shards N --shard-index I` distributes sorted cases; independent workers may share the output directory. `--resume` reuses only completed results with matching policy, runner, manifest, case, baseline, SDK and runtime fingerprints. Failures and partial runs are recorded separately and can be retried. The scorer refuses missing, partial, incompatible or differently fingerprinted results and reports success count, episode success rate, Wilson interval per task and task-weighted mean. Results exclude the development case by default and are labelled `held_out_candidates`; preserve a separate final test set if these results are used to tune the policy. Files and videos are local and ignored by Git.
+
+For local setup or simulator errors, review `summary.json`; logs do not contain token values. A `.running` file prevents concurrent runs of a case; after an interrupted worker, verify no process owns it before removing the stale lock. If a step request fails, the harness closes the episode and records failure rather than silently replaying an uncertain action.

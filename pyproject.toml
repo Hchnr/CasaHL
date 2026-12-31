@@ -7,7 +7,7 @@ name = "casahl"
 version = "0.0.1"
 description = "Non-neural, closed-loop policy experiments for RoboCasa"
 requires-python = ">=3.11"
-dependencies = ["numpy>=1.24"]
+dependencies = ["numpy>=1.24", "opencv-python-headless>=4.8"]
 
 [project.optional-dependencies]
 test = ["pytest>=7"]
@@ -15,6 +15,8 @@ test = ["pytest>=7"]
 [project.scripts]
 casahl = "casahl.cli:main"
 casahl-target50-probe = "casahl.target50_cli:main"
+casahl-target50-eval = "casahl.batch_eval:main"
+casahl-target50-score = "casahl.score:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

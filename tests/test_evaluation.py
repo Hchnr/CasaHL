@@ -27,6 +27,7 @@ class TargetObs:
         self.metadata = {"case_id":"target50-1", "task_name":"task", "horizon":2,
             "camera_names":["robot0_agentview_left", "robot0_eye_in_hand", "robot0_agentview_right"],
             "control_frequency_hz":20, "success_check_interval":1, "step":step,
+            "native_action_parts":{"right":[0,6], "right_gripper":[6,7], "base":[7,10], "torso":[10,11]},
             "initial_state_verified":True, "rgb_sha256":"hash", "success":step==2,
             "terminated":False, "truncated":step==2}
         self.arrays = {"history_rgb":np.zeros((1, 3, 256, 256, 3), dtype=np.uint8),

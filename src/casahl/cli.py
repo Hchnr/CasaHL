@@ -31,7 +31,7 @@ def versions():
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("probe", "random"))
+    parser.add_argument("mode", choices=("probe", "random", "code"))
     parser.add_argument("--task", default="PickPlaceCounterToSink")
     parser.add_argument("--split", default="pretrain", choices=("pretrain", "target"))
     parser.add_argument("--seeds", default="0", help="comma-separated episode seeds")
@@ -45,6 +45,10 @@ def main(argv=None):
         parser.error("--seeds must be comma-separated integers")
     if len(seeds) != len(set(seeds)) or not seeds or args.max_steps < 1:
         parser.error("seeds must be distinct and max-steps must be positive")
+    if args.mode == "code" and args.no_render:
+        parser.error("the code policy requires camera rendering")
+    if args.mode == "code" and args.task != "PickPlaceCounterToCabinet":
+        parser.error("the code policy currently supports PickPlaceCounterToCabinet only")
     try:
         import gymnasium as gym
         import robocasa  # noqa: F401, registers environments
@@ -60,8 +64,12 @@ def main(argv=None):
         obs, info = env.reset(seed=seeds[0])
         result.update(observations={k: describe(v) for k, v in obs.items()},
                       action_space=str(env.action_space), reset_info_keys=sorted(info))
-        if args.mode == "random":
-            policy = RandomPolicy(env.action_space)
+        if args.mode in ("random", "code"):
+            if args.mode == "random":
+                policy = RandomPolicy(env.action_space)
+            else:
+                from .gym_policy import RoboCasaGymPolicy
+                policy = RoboCasaGymPolicy()
             with (args.output / "trace.jsonl").open("w") as trace_file:
                 def record(row):
                     trace_file.write(json.dumps(row, allow_nan=False) + "\n")
