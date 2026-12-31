@@ -17,6 +17,8 @@ def obs(command):
     ('Open both cabinet doors.', 'CabinetPolicy'),
     ('Slide the top rack of the dishwasher out.', 'RackPolicy'),
     ('Turn on the sink faucet.', 'FaucetPolicy'),
+    ('Turn the electric kettle on.', 'KettlePolicy'),
+    ('Turn off the rear right burner of the stove.', 'StovePolicy'),
     ('Place the toasted item on a plate.', 'PlatingPolicy'),
     ('Put the apple into the cupboard.', 'CodePolicy'),
 ])
