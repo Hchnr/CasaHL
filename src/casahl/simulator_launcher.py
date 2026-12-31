@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import shutil
 import socket
 import subprocess
 import sys
@@ -46,6 +47,25 @@ def gpu_devices(count, requested=None, environ=None):
     return resolved[:count]
 
 
+def cpu_groups(count, size, capacity, allowed=None):
+    """Split the current Linux affinity into disjoint wrapper-compatible groups."""
+    if size < capacity * 2 + 1:
+        raise ValueError("cpus-per-service must be at least 2 * capacity + 1")
+    if allowed is None:
+        allowed = os.sched_getaffinity(0)
+    available = sorted(allowed)
+    if len(available) < count * size:
+        raise ValueError("Not enough CPUs in the current affinity for all services")
+    groups = [available[i * size:(i + 1) * size] for i in range(count)]
+    for group in groups:
+        # The reference wrapper reserves max(affinity) for HTTP, and needs
+        # 2 * capacity adjacent CPUs for its workers.
+        worker_cpus = set(group[:-1])
+        if not any(set(range(cpu, cpu + 2 * capacity)) <= worker_cpus for cpu in worker_cpus):
+            raise ValueError("CPU group lacks adjacent worker CPUs required by simulator wrapper")
+    return groups
+
+
 def reserve_ports(start, count):
     """Hold all ports until their respective processes are about to start."""
     if count < 1 or start < 1 or start + count - 1 > 65535:
@@ -71,9 +91,11 @@ def wait_until_ready(services, timeout, interval=0.5):
     opener = build_opener(ProxyHandler({}))
     pending = list(services)
     while pending:
-        for service in pending[:]:
+        # A service that was already healthy can still die while a peer warms.
+        for service in services:
             if service["process"].poll() is not None:
                 raise RuntimeError(f"Simulator slot {service['slot']} exited; inspect its log")
+        for service in pending[:]:
             try:
                 with opener.open(service["url"] + "/healthz", timeout=2) as response:
                     healthy = response.status == 200
@@ -125,6 +147,15 @@ def run(args):
     if args.sim_cwd and not args.sim_cwd.is_dir():
         raise ValueError("simulator working directory does not exist")
     devices = gpu_devices(args.gpu_count, args.gpu)
+    groups = None
+    taskset = None
+    if args.cpus_per_service is not None:
+        if not hasattr(os, "sched_getaffinity"):
+            raise ValueError("CPU affinity requires Linux sched_getaffinity")
+        groups = cpu_groups(args.gpu_count, args.cpus_per_service, args.capacity)
+        taskset = shutil.which("taskset")
+        if not taskset:
+            raise ValueError("CPU affinity requires taskset")
     reservations = reserve_ports(args.base_port, args.gpu_count)
     services = []
     previous_mask = os.umask(0o077)
@@ -140,9 +171,11 @@ def run(args):
             log = (args.output / f"simulator-{slot}.log").open("x")
             command = [str(args.sim_python), "-m", args.sim_module,
                        "--bootstrap", str(args.bootstrap.resolve()), "--gpu", device,
-                       "--slot", str(slot), "--port", str(port),
+                       "--slot", str(0 if groups is not None else slot), "--port", str(port),
                        "--output-dir", str(directory.resolve()), "--capacity", str(args.capacity),
                        "--warm-case", args.warm_case]
+            if groups is not None:
+                command = [taskset, "-c", ",".join(map(str, groups[slot]))] + command
             environment = os.environ.copy()
             environment["CUDA_VISIBLE_DEVICES"] = device
             reservations[slot].close()
@@ -155,12 +188,14 @@ def run(args):
                 raise
             services.append({"slot": slot, "gpu": device, "port": port,
                              "url": f"http://127.0.0.1:{port}", "token_file": directory / "token",
-                             "process": process, "log": log})
-            # Frozen bootstraps scan many scene files. Warm each service before
-            # starting the next to keep shared-storage load bounded.
+                             "process": process, "log": log, "cpus": groups[slot] if groups is not None else None})
+            # Sequential startup reduces shared-storage pressure by default.
+            if not args.parallel_start:
+                wait_until_ready(services, args.startup_timeout)
+        if args.parallel_start:
             wait_until_ready(services, args.startup_timeout)
         metadata = [{"slot": s["slot"], "gpu": s["gpu"], "port": s["port"], "url": s["url"],
-                     "token_file": str(s["token_file"].resolve())} for s in services]
+                     "token_file": str(s["token_file"].resolve()), "cpus": s["cpus"]} for s in services]
         temporary = args.output / "services.json.tmp"
         temporary.write_text(json.dumps(metadata, indent=2) + "\n")
         temporary.replace(args.output / "services.json")
@@ -192,6 +227,8 @@ def main(argv=None):
     parser.add_argument("--output", type=Path, required=True, help="New output directory")
     parser.add_argument("--capacity", type=int, choices=range(1, 9), default=1)
     parser.add_argument("--warm-case", default="target50-009-00")
+    parser.add_argument("--parallel-start", action="store_true", help="Start all simulators before waiting for readiness")
+    parser.add_argument("--cpus-per-service", type=int, help="Pin each simulator to a disjoint CPU group")
     parser.add_argument("--startup-timeout", type=float, default=600)
     args = parser.parse_args(argv)
     if args.gpu_count < 1 or (args.gpu and len(args.gpu) != args.gpu_count):

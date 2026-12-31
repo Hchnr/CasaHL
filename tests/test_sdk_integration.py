@@ -26,6 +26,7 @@ class SDKIntegrationTests(unittest.TestCase):
         rgb_hash=hashlib.sha256(rgb[-1].tobytes()).hexdigest()
         class Handler(BaseHTTPRequestHandler):
             step=0
+            step_options=[]
             closed=False
             def log_message(self,*args): pass
             def send(self, data, content_type):
@@ -37,15 +38,21 @@ class SDKIntegrationTests(unittest.TestCase):
                       'horizon':3,'camera_names':cameras,'control_frequency_hz':20,'success_check_interval':1,
                       'step':step,'episode':1,'native_action_parts':{'right':[0,6], 'right_gripper':[6,7], 'base':[7,10], 'torso':[10,11]},'initial_state_verified':True,'rgb_sha256':rgb_hash,
                       'success':False,'terminated':False,'truncated':step>=3}
-                arrays={'history_rgb':rgb,'state_history':state[None,:],'history_steps':np.array([step])}
-                if action is not None: arrays['applied_actions']=action
+                arrays={'rgb':rgb[-1],'state16':state}
+                if action is None:
+                    arrays.update(history_rgb=rgb,state_history=state[None,:],history_steps=np.array([step]))
+                else:
+                    meta['success_last_checked_step']=step
+                    arrays.update(applied_actions=action,transition_steps=np.array([step]),transition_states=state[None,:])
                 self.send(wire.encode(meta,arrays),wire.CONTENT_TYPE)
             def do_POST(self):
                 n=int(self.headers['Content-Length']);data=self.rfile.read(n)
                 if self.path=='/v1/environments':
                     self.observation()
                 else:
-                    _,arrays=wire.decode(data);type(self).step+=1;self.observation(arrays['actions'])
+                    options,arrays=wire.decode(data)
+                    type(self).step_options.append(options)
+                    type(self).step+=1;self.observation(arrays['actions'])
             def do_DELETE(self):
                 type(self).closed=True;self.send(b'{}','application/json')
         server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
@@ -68,6 +75,11 @@ class SDKIntegrationTests(unittest.TestCase):
                 summary=json.loads((out/case['case_id']/'summary.json').read_text())
                 self.assertEqual(summary['status'],'completed');self.assertFalse(summary['success'])
                 self.assertEqual(summary['steps'],3);self.assertTrue(Handler.closed)
+                self.assertEqual([o['expected_step'] for o in Handler.step_options], [0, 1, 2])
+                for options in Handler.step_options:
+                    self.assertIs(options['include_history'], False)
+                    self.assertIs(options['return_transitions'], False)
+                    self.assertIs(options['include_simulator_state'], False)
                 rows=[json.loads(row) for row in (out/case['case_id']/'trace.jsonl').read_text().splitlines()]
                 self.assertEqual(len(rows),3)
                 self.assertGreaterEqual(rows[0]['policy_seconds'],0)

@@ -37,6 +37,7 @@ class CodePolicy:
         self.steps=0
         self.missing_steps=0
         self.gaps=[]
+        self.open_gap = None
         self._diagnostics={}
 
     def diagnostics(self):
@@ -59,9 +60,13 @@ class CodePolicy:
                            "gripper_gap": abs(float(state[14]-state[15]))}
         if self.skill.stage in (Stage.DONE,Stage.FAILED):
             return self.controller.action(state,None,False)
+        def estimate():
+            if isinstance(self.perception, StereoPerception):
+                return self.perception.estimate(observation['rgb'], observation['command'], state16=state)
+            return self.perception.estimate(observation['rgb'], observation['command'])
         if self.object_position is None or self.target_position is None:
             try:
-                obj,target=self.perception.estimate(observation['rgb'],observation['command'])
+                obj,target=estimate()
                 self.object_world=base.transform(obj.position)
                 self.target_world=base.transform(target.position)
                 self.object_position=obj.position.copy()
@@ -80,18 +85,21 @@ class CodePolicy:
         self.object_position=base.inverse_transform(self.object_world)
         self.target_position=base.inverse_transform(self.target_world)
         stage=self.skill.stage
-        if stage in (Stage.APPROACH, Stage.DESCEND) and self.steps % 8 == 0:
+        # Near contact the fingers occlude the object. Maintain the last
+        # reliable world estimate rather than following the occluder.
+        if stage == Stage.APPROACH and self.steps % 8 == 0:
             try:
-                obj, target = self.perception.estimate(observation['rgb'], observation['command'])
-                if np.linalg.norm(obj.position-self.object_position) < .12:
+                obj, target = estimate()
+                if np.linalg.norm(obj.position-self.object_position) < .04:
                     self.object_position = obj.position.copy()
-                    self.target_position = target.position.copy()
                     self.object_world = base.transform(self.object_position)
-                    self.target_world = base.transform(self.target_position)
-                    self._diagnostics.update(perception="updated", object_detection=self._detection(obj),
-                                             target_detection=self._detection(target))
+                    self._diagnostics.update(perception="updated", object_detection=self._detection(obj))
                 else:
                     self._diagnostics.update(perception="rejected_drift", object_detection=self._detection(obj))
+                if np.linalg.norm(target.position-self.target_position) < .06:
+                    self.target_position = target.position.copy()
+                    self.target_world = base.transform(self.target_position)
+                    self._diagnostics.update(target_detection=self._detection(target))
             except PerceptionError as exc:
                 self._diagnostics.update(perception="update_failed", perception_error=str(exc))
         gap=abs(float(state[14]-state[15]))
@@ -99,11 +107,16 @@ class CodePolicy:
         gap_stable=len(self.gaps)==5 and max(self.gaps)-min(self.gaps)<.0015
         holding=None
         if stage == Stage.GRASP:
+            if self.grip_steps == 0:
+                self.open_gap = gap
+                self.gaps = [gap]
+                gap_stable = False
             self.grip_steps += 1
-            holding=self.grip_steps >= self.settle_steps and gap_stable and gap > .004
+            holding=(self.grip_steps >= self.settle_steps and gap_stable and
+                     .004 < gap < self.open_gap - .001)
             if holding and self.grasp_offset is None:
                 self.grasp_offset=self.object_position-hand.position
-        elif stage in (Stage.LIFT,Stage.TRANSPORT,Stage.PLACE):
+        elif stage in (Stage.LIFT,Stage.RETRACT,Stage.RAISE,Stage.INSERT,Stage.TRANSPORT,Stage.PLACE):
             holding=gap > .004
             if self.grasp_offset is not None:
                 self.object_position=hand.position+self.grasp_offset
@@ -116,7 +129,13 @@ class CodePolicy:
             target_position=target_position-self.grasp_offset
         rotation_error,_=cv2.Rodrigues(self.controller.desired_rotation @ hand.rotation.T)
         orientation_ready=np.linalg.norm(rotation_error)<.20
-        result=self.skill.act(SceneState(hand.position,self.object_position,target_position,holding,orientation_ready))
+        result=self.skill.act(SceneState(hand.position,self.object_position,target_position,holding,orientation_ready,
+                                         base_height=float(base.position[2])))
+        if stage == Stage.GRASP and self.skill.stage == Stage.APPROACH:
+            self.grip_steps = 0
+            self.gaps.clear()
+            self.grasp_offset = None
+            self.open_gap = None
         self._diagnostics.update(object_position_base=self.object_position.tolist(),
                                  target_position_base=self.target_position.tolist(),
                                  grasp_offset_base=None if self.grasp_offset is None else self.grasp_offset.tolist(),
@@ -126,4 +145,6 @@ class CodePolicy:
                                  stage_after=self.skill.stage.value, reason=result.reason)
         if result.reason:
             self.error=result.reason
-        return self.controller.action(state,result.position,result.gripper_closed)
+        action = self.controller.action(state,result.position,result.gripper_closed)
+        action[0,10] = result.torso
+        return action

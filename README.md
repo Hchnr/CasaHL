@@ -1,12 +1,12 @@
 # CasaHL
 
-CasaHL is an experimental non-neural RoboCasa policy and evaluation harness. The current policy targets **`PickPlaceCounterToCabinet`** with PandaOmron: it uses public RGB images and State16, classical stereo, geometric/appearance heuristics, a closed-loop skill and native Control12. It does not use a neural network, an LLM at runtime, simulator object poses or success signals as policy inputs.
+CasaHL is an experimental non-neural policy and evaluation harness for RoboCasa. It currently supports PandaOmron **`PickPlaceCounterToCabinet`**. The policy receives public RGB frames, State16 and the instruction. It uses classical vision and closed-loop control, with no runtime neural model, LLM, simulator object poses or success signal.
 
-The full policy-to-evaluation path is implemented, but **has not yet been exercised in a live RoboCasa episode**. The grasp and placement heuristics, controller scaling and real success rate must be validated once simulator resources are available. A single pick-and-place task is supported; this is not a general solution for all Target50 tasks. Perception can fail for textureless or ambiguous objects, occlusions, unexpected colors, or cabinets that do not match its geometric cues; on uncertainty it stops rather than substituting privileged state. Collision avoidance and moving the base to extend reach are not implemented.
+The [progress table](docs/progress.md) records four rounds of frozen evaluation and native development runs. On 49 fixed cases the initial policy scored **0/49**. Versions 3 and 4 both scored **9/49 (18.37%)**. This covers one of the 50 tasks. The repeated cases serve as a version comparison. Performance varies with scene, and the policy can lose the object, miss the cabinet opening or fail to reach a stable grasp. The base stays stationary. There is no general collision planner.
 
 ## Installation and tests
 
-Python 3.11 or later is required. The package depends on NumPy and OpenCV; it does not install a simulator or SDK.
+Python 3.11 or later is required. Install the simulator and reference SDK separately from the NumPy and OpenCV dependencies.
 
 ```sh
 python -m venv .venv
@@ -29,8 +29,9 @@ Tests cover robot-frame transforms, synthetic stereo reconstruction, Control12 l
 
 - Reference Target50 service: camera order left / wrist / right, upright uint8 RGB at 256×256, and finite native State16 at 20 Hz. Local Gym maps its public camera and robot state fields to that interface.
 - Stereo calibration uses RoboCasa's default, **non-randomized** PandaOmron left/right cameras (60° vertical field of view), mounted on the mobile-base support. An image correspondence check rejects obviously inconsistent calibration, but does not prove metric accuracy. A different camera setup needs an explicit calibrated rig and validation.
-- The native controller is PandaOmron `OSC_POSE`, base-frame delta input with configured translation/rotation output ranges 0.05 m / 0.5 rad per unit input. Control12 uses gripper -1/+1 and achieved-goal mode -1. The reference service's gripper and torso slots are checked before execution; recent robosuite versions can place them in a different order, which the local Gym wrapper handles. Translation and gripper response have been checked in a simplified robosuite physics environment; RoboCasa grasp geometry and collision behaviour are not yet verified.
-- Object selection uses color cues when available and otherwise searches compact foreground candidates; an elevated wood-colored stereo region is used as a cabinet placement estimate. These cues are general image/geometry rules, not a guarantee of semantic recognition or a verified cabinet floor. The skill replans position from observations, tracks estimated geometry as the base pose changes, and has bounded timeouts and a failed-perception stop.
+- The native controller is PandaOmron `OSC_POSE`, base-frame delta input with configured translation/rotation output ranges 0.05 m / 0.5 rad per unit input. Control12 uses gripper -1/+1 and achieved-goal mode -1. The reference service's gripper and torso slots are checked before execution; recent robosuite versions can place them in a different order, which the local Gym wrapper handles. The skill uses torso control to reach the upper shelf while keeping the mobile base stationary.
+- Object selection uses stereo region matching, optional color cues from the instruction and a wrist-view consistency check. Depth and countertop geometry help locate an elevated cabinet opening. Ambiguous detections can stop the policy. During approach the policy limits estimate drift, tracks the object in world coordinates, then holds its estimate during finger occlusion.
+- If the fingers stop descending close to a centered target, the controller can try closing at the measured height. Finger gap and its stability provide a grasp estimate. The controller retracts under the cabinet lip, raises the torso, inserts the object and opens the fingers. An inferred grasp can still slip or be empty.
 
 ## Direct RoboCasa Gym run
 
@@ -73,33 +74,44 @@ python -m casahl.score --cases "$CASA_CASES" \
 
 `--dry-run` shows selection and fingerprints without contacting the service. `--num-shards N --shard-index I` distributes sorted cases; independent workers may share the output directory. `--resume` reuses only completed results with matching policy, runner, manifest, case, baseline, SDK and runtime fingerprints. Failures and partial runs are recorded separately and can be retried. The scorer refuses missing, partial, incompatible or differently fingerprinted results and reports success count, episode success rate, Wilson interval per task and task-weighted mean. Results exclude the development case by default and are labelled `held_out_candidates`; preserve a separate final test set if these results are used to tune the policy. Each trace includes policy latency and public-observation diagnostics, including estimated object/target positions and support scores, end-effector position, gripper gap, stage and commanded goal; the scores are heuristic and are not calibrated probabilities. Files and videos are local and ignored by Git.
 
-The node-local simulator supervisor can start one reference simulator service per GPU. It requires a compatible simulator Python, the reference service module and frozen bootstrap. Configure the simulator's required EGL libraries and `PYTHONPATH` in the environment before starting it. `$SIM_RUN` must be a **new**, node-specific directory, and the ports must be available on that node:
+### Two nodes with eight GPUs each
+
+Configure the simulator's EGL libraries and `PYTHONPATH` on both nodes. Use the same simulator, renderer, assets, SDK, runtime and policy versions. Set `SIM_RUN` to a new node-specific directory and `SHARED_RESULTS` to the same new shared directory on both nodes. Confirm GPU availability and qualify one service with the bounded smoke test before scaling up.
+
+Start a foreground supervisor on each node. The example allocates ten CPU cores per service and up to four environments per GPU. It requires Linux `taskset` and 80 available logical CPUs with suitable contiguous groups on each node.
 
 ```sh
 python -m casahl.simulator_launcher --sim-python "$SIM_PYTHON" \
   --sim-cwd "$SIM_MODULE_CHECKOUT" --bootstrap "$FROZEN_BOOTSTRAP" \
-  --gpu-count 8 --base-port 18520 --output "$SIM_RUN"
+  --gpu-count 8 --base-port 18520 --output "$SIM_RUN" \
+  --parallel-start --capacity 4 --cpus-per-service 10
 ```
 
-The supervisor stays in the foreground, warms the development case `target50-009-00` on each GPU sequentially and writes `$SIM_RUN/services.json` once all services are ready. It stops the services when interrupted or when a service fails. The bootstrap must perform strict frozen state and RGB checks; a health check alone does not establish that a simulator is compatible. Before starting eight services, run with `--gpu-count 1` and perform the bounded development smoke test above, including at least one control step. A successful fake-service test is not a substitute for this check. Renderer, simulator, asset and driver versions must be recorded and checked across nodes; they are not all captured by the scorer's result fingerprint.
+Each service warms `target50-009-00`. The supervisor writes `$SIM_RUN/services.json` after all services are ready and stops them on interruption or service failure. The frozen bootstrap must validate the initial state and RGB. Omit `--parallel-start` for sequential warm-up on slow shared storage. Renderer, simulator and asset versions need separate verification outside the score fingerprint.
 
-To run multiple shards on each node, use the node-local launcher with one **already running and qualified** simulator service per worker. It does not start services, assign GPUs, or establish an inter-node process group. The services should each use a separate GPU, and the paths and CasaHL/SDK/runtime versions must match on both nodes. Confirm GPU availability before starting the services. For example, after supplying the actual local ports and token files on each node, run the following in Bash with a shared output directory:
+In another shell on each node, run 25 shards on the first node and 24 on the second. The launcher assigns local shards to the services in round-robin order. Set `--workers-per-service` within the simulator's capacity. The default is one. This is independent simulation with no distributed training process group.
 
 ```sh
-# Set FIRST_SHARD=0 on the first node and FIRST_SHARD=8 on the second.
-# This example assumes eight local services on ports 9000..9007; use your actual endpoints.
-services=()
-for gpu in {0..7}; do
-  services+=(--service "http://127.0.0.1:$((9000 + gpu))" "$TOKEN_DIR/token-$gpu")
-done
+# Node 0 uses FIRST_SHARD=0 and LOCAL_SHARDS=25.
+# Node 1 uses FIRST_SHARD=25 and LOCAL_SHARDS=24.
 python -m casahl.parallel_eval --sdk-zip "$CASA_ENV_SDK" --cases "$CASA_CASES" \
   --baseline-cases "$CASA_BASELINE_CASES" --output "$SHARED_RESULTS" \
-  --num-shards 16 --first-shard "$FIRST_SHARD" "${services[@]}" --dry-run
-# Repeat without --dry-run after checking all shards and qualifying the services.
+  --services-file "$SIM_RUN/services.json" --num-shards 49 \
+  --first-shard "$FIRST_SHARD" --local-shards "$LOCAL_SHARDS" \
+  --workers-per-service 4 --dry-run
+# Repeat without --dry-run after verifying disjoint shard assignments.
 ```
 
-If the services were created with a compatible launcher that writes a `services.json` array, the repeated `--service` arguments can be replaced with `--services-file /path/to/services.json`. The file must list a unique nonnegative `slot` and GPU, `port`, `url` and `token_file` for each service. Slots must start at zero and be contiguous; slot `i` is assigned shard `FIRST_SHARD + i`. Relative token paths are resolved against the services file. Supply a different node-local file on each machine.
+After both launchers finish, run the following once on the shared results. The [progress table](docs/progress.md#复核与追加) documents how to append a row.
 
-Each invocation waits for its local workers and prints the failed shard indices and a unique log directory under `$SHARED_RESULTS/_launcher/`, which contains per-shard logs and `summary.json`. It returns a nonzero exit status if any worker fails. Retry failed or interrupted workers with `--resume`; successful cases are reused only if their fingerprints still match. Run the scorer against the shared results after all shards on both nodes complete. A single-case smoke test should use one service and `--num-shards 1 --first-shard 0`, since an empty shard is an error. `--max-control-steps`, `--include-development-cases`, `--record-video` and `--case` have the same meaning as in the single-worker command.
+```sh
+python -m casahl.score --cases "$CASA_CASES" --results "$SHARED_RESULTS" \
+  --output "$SHARED_RESULTS/score.json"
+python scripts/progress.py "$SHARED_RESULTS" --cases "$CASA_CASES"
+```
+
+For externally managed services, replace `--services-file` with one `--service URL TOKEN_FILE` per distinct endpoint. A service manifest must list a unique slot, GPU, port, URL and token file for each service. Slots start at zero and must be contiguous. Relative token paths resolve against the services file.
+
+Each invocation waits for its local workers and prints the failed shard indices and a unique log directory under `$SHARED_RESULTS/_launcher/`, which contains per-shard logs and `summary.json`. It returns a nonzero exit status if any worker fails. Retry failed or interrupted workers with `--resume`; successful cases are reused only if their fingerprints still match. A single-case smoke test should use one service and `--num-shards 1 --first-shard 0`, since an empty shard is an error. `--max-control-steps`, `--include-development-cases`, `--record-video` and `--case` have the same meaning as in the single-worker command.
 
 For local setup or simulator errors, review `summary.json`; logs do not contain token values. A `.running` file prevents concurrent runs of a case; after an interrupted worker, verify no process owns it before removing the stale lock. If a step request fails, the harness closes the episode and records failure rather than silently replaying an uncertain action.

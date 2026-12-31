@@ -42,6 +42,48 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(agent.skill.stage,Stage.DONE,agent.error)
         self.assertLess(np.linalg.norm(agent.object_position-np.array([.55,-.1,.4])),.15)
 
+    def test_open_jaws_after_empty_grasp_do_not_count_as_holding(self):
+        agent = CodePolicy(perception=FakePerception(), settle_steps=5)
+        state = self.state()
+        obs = {'state16': state, 'rgb': None, 'command': 'place in cabinet'}
+        for _ in range(210):
+            action = agent.act(obs)[0]
+            state[7:10] += action[:3] * .05
+            # Close on air on the first attempt. On retry the hand remains
+            # completely open, as happens during actuator delay.
+            closed = action[6] > 0 and not agent.skill.retries
+            state[14:16] = [.0005, -.0005] if closed else [.039, -.039]
+            self.assertNotEqual(agent.skill.stage, Stage.LIFT)
+        self.assertEqual(agent.skill.retries, 1)
+
+    def test_upper_shelf_clears_lip_before_raising_torso(self):
+        class UpperShelf:
+            def estimate(self, rgb, command):
+                return (Detection(np.array([.48, .05, .23]), (5., 5.), 20, 1.),
+                        Detection(np.array([.64, -.09, .81]), (6., 6.), 20, 1.))
+
+        agent = CodePolicy(perception=UpperShelf())
+        state = self.state()
+        state[2], state[9] = .70, .60
+        stages = []
+        for _ in range(300):
+            action = agent.act({'state16': state, 'rgb': None, 'command': 'into cabinet'})[0]
+            stages.append(agent.skill.stage)
+            if state[9] > .39 and Stage.GRASP not in stages:
+                self.assertLessEqual(state[7], .25)
+            if action[10] > 0:
+                self.assertIn(Stage.RETRACT, stages)
+                self.assertLess(state[7], .34)
+                self.assertGreater(action[6], 0)
+            state[2] += .05 * action[10]
+            state[7:10] += .05 * action[:3]
+            state[14:16] = [.012, -.012] if action[6] > 0 else [.038, -.038]
+            if agent.skill.stage == Stage.DONE:
+                break
+        self.assertIn(Stage.INSERT, stages)
+        self.assertEqual(agent.skill.stage, Stage.DONE)
+        self.assertAlmostEqual(state[2], 1.03, delta=.025)
+
     def test_public_diagnostics_and_recovery(self):
         class RecoveringPerception:
             def __init__(self): self.calls=0

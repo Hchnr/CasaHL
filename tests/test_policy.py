@@ -26,6 +26,32 @@ class PolicyTests(unittest.TestCase):
         act(target, False); self.assertEqual(policy.stage, Stage.RETREAT)
         act(target + [0, 0, 0.1]); self.assertEqual(policy.stage, Stage.DONE)
 
+    def test_stalled_descent_closes_at_contact_height_only_when_aligned(self):
+        obj = np.array([0.35, 0.1, 0.45])
+        target = np.array([0.6, 0.1, 0.95])
+        for dx, dz, ready, grasp in ((0, .05, True, True), (.04, .05, True, False),
+                                     (0, .10, True, False), (0, .05, False, False)):
+            with self.subTest(dx=dx, dz=dz, ready=ready):
+                policy = PickPlacePolicy()
+                policy.act(SceneState(obj + [0, 0, .12], obj, target, False))
+                eef = obj + [dx, 0, dz]
+                contact = SceneState(eef, obj, target, False, ready)
+                for _ in range(9):
+                    self.assertFalse(policy.act(contact).gripper_closed)
+                self.assertEqual(policy.stage, Stage.DESCEND)
+                self.assertFalse(policy.act(contact).gripper_closed)
+                goal = policy.act(contact)
+                self.assertEqual(goal.gripper_closed, grasp)
+                np.testing.assert_allclose(goal.position, eef if grasp else obj)
+                np.testing.assert_allclose(obj, [.35, .1, .45])
+
+    def test_moving_descent_does_not_trigger_contact(self):
+        obj = np.array([0.35, 0.1, 0.45])
+        policy = PickPlacePolicy()
+        for dz in np.linspace(.15, .04, 20):
+            policy.act(SceneState(obj + [0, 0, dz], obj, obj, False))
+        self.assertEqual(policy.stage, Stage.DESCEND)
+
     def test_missing_observation_stops_and_reset_clears_state(self):
         p = PickPlacePolicy(PolicyConfig(max_missing_steps=1))
         state = SceneState(np.zeros(3), None, None, None)

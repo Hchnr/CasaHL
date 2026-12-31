@@ -50,9 +50,13 @@ class ParallelSDKTests(unittest.TestCase):
                         'step': step, 'episode': 1, 'initial_state_verified': True, 'rgb_sha256': rgb_hash,
                         'native_action_parts': {'right': [0, 6], 'right_gripper': [6, 7], 'base': [7, 10], 'torso': [10, 11]},
                         'success': False, 'terminated': False, 'truncated': step >= 1}
-                arrays = {'history_rgb': rgb, 'state_history': state[None, :], 'history_steps': np.array([step])}
-                if action is not None:
-                    arrays['applied_actions'] = action
+                arrays = {'rgb': rgb[-1], 'state16': state}
+                if action is None:
+                    arrays.update(history_rgb=rgb, state_history=state[None, :], history_steps=np.array([step]))
+                else:
+                    meta['success_last_checked_step'] = step
+                    arrays.update(applied_actions=action, transition_steps=np.array([step]),
+                                  transition_states=state[None, :])
                 self.send(wire.encode(meta, arrays), wire.CONTENT_TYPE)
 
             def do_POST(self):
